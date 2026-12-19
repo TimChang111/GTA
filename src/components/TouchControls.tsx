@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair } from 'lucide-react';
+import { useRef } from 'react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair, Upload } from 'lucide-react';
 import type { CameraMode } from '../core/types';
 import type { VehicleInput } from '../core/vehicle';
 import type { DrivingTelemetry } from '../scene/CityViewport';
@@ -9,6 +10,7 @@ interface TouchControlsProps {
   hideTelemetry?: boolean;
   touchInputRef: React.MutableRefObject<VehicleInput>;
   onFocusCarInGodView: () => void;
+  onImportJsonFile: (file: File) => void;
 }
 
 export function TouchControls({
@@ -17,7 +19,18 @@ export function TouchControls({
   hideTelemetry = false,
   touchInputRef,
   onFocusCarInGodView,
+  onImportJsonFile,
 }: TouchControlsProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onImportJsonFile(file);
+    }
+    e.target.value = '';
+  };
+
   const bindHold = (key: keyof VehicleInput) => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
@@ -38,22 +51,47 @@ export function TouchControls({
 
   return (
     <div className="fixed bottom-0 left-0 right-0 z-20 p-3 md:p-5 pointer-events-none flex items-end justify-between gap-4">
-      {/* Bottom-Left: Minimal Speed & Local Projection Readout */}
+      {/* Bottom-Left: Direct Manual Import Button + Minimal Speed & Local Projection Readout */}
       <div className={`pointer-events-auto flex flex-col gap-2 ${hideTelemetry ? 'invisible' : ''}`}>
-        {cameraMode === 'god' && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,.geojson,application/json,application/geo+json"
+          onChange={handleFileChange}
+          className="hidden"
+          data-testid="quick-import-input"
+        />
+
+        <div className="flex flex-col items-start gap-1.5">
+          {cameraMode === 'god' && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onFocusCarInGodView();
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f8fafc]/95 border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-200 transition-colors shadow-sm cursor-pointer"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-[#d9532f]" aria-hidden="true" />
+              <span>對齊小車位置</span>
+            </button>
+          )}
+
           <button
             type="button"
             tabIndex={-1}
+            data-testid="quick-import-btn"
             onClick={(e) => {
               e.currentTarget.blur();
-              onFocusCarInGodView();
+              fileInputRef.current?.click();
             }}
-            className="self-start flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f8fafc]/95 border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-200 transition-colors shadow-sm cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f8fafc]/95 border border-slate-300 hover:border-slate-500 hover:bg-white text-xs font-semibold text-slate-800 transition-colors shadow-sm cursor-pointer whitespace-nowrap"
           >
-            <Crosshair className="w-3.5 h-3.5 text-[#d9532f]" aria-hidden="true" />
-            <span>對齊小車位置</span>
+            <Upload className="w-3.5 h-3.5 text-[#d9532f]" aria-hidden="true" />
+            <span>手動匯入 JSON / GeoJSON</span>
           </button>
-        )}
+        </div>
 
         <div className="bg-[#f8fafc]/95 border border-slate-300/90 rounded-lg px-3 py-2 md:px-3.5 md:py-2.5 shadow-sm">
           <div className="flex items-baseline gap-1.5">

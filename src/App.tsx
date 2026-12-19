@@ -209,7 +209,9 @@ export default function App() {
         setDrawerOpen(false);
         viewportRef.current?.playUiClick();
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : '匯入檔案失敗');
+        const msg = err instanceof Error ? err.message : '匯入檔案失敗';
+        setErrorMessage(msg);
+        setNotice(`匯入失敗：${msg}`);
       }
     },
     [currentOrigin.lat, currentOrigin.lon],
@@ -355,6 +357,7 @@ export default function App() {
             hideTelemetry={drawerOpen}
             touchInputRef={touchInputRef}
             onFocusCarInGodView={() => viewportRef.current?.focusCarInGodView()}
+            onImportJsonFile={(file) => void handleImportJsonFile(file)}
           />
         </>
       )}

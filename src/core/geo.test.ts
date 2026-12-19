@@ -122,3 +122,67 @@ test('parseOverpassData spawns vehicle on nearest center main road and resolves 
   assert.equal(nearestAtSpawn.name, '世纪大道');
   assert.equal(nearestAtSpawn.distance, 0);
 });
+
+test('all 4 offline fallback city datasets have zero buildings overlapping road corridors', async () => {
+  const { CITY_PRESETS } = await import('./cities');
+  const { getOfflineFallbackForCoords } = await import('./fallbackData');
+
+  const segDist = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    cx: number,
+    cz: number,
+    dx: number,
+    dz: number,
+  ) => {
+    const ptSeg = (px: number, pz: number, x1: number, z1: number, x2: number, z2: number) => {
+      const ex = x2 - x1;
+      const ez = z2 - z1;
+      const l2 = ex * ex + ez * ez;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - x1) * ex + (pz - z1) * ez) / l2)) : 0;
+      return Math.hypot(px - (x1 + ex * t), pz - (z1 + ez * t));
+    };
+    const cross = (ox: number, oz: number, px: number, pz: number, qx: number, qz: number) =>
+      (px - ox) * (qz - oz) - (pz - oz) * (qx - ox);
+    const d1 = cross(cx, cz, dx, dz, ax, az);
+    const d2 = cross(cx, cz, dx, dz, bx, bz);
+    const d3 = cross(ax, az, bx, bz, cx, cz);
+    const d4 = cross(ax, az, bx, bz, dx, dz);
+    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+      return 0;
+    }
+    return Math.min(
+      ptSeg(ax, az, cx, cz, dx, dz),
+      ptSeg(bx, bz, cx, cz, dx, dz),
+      ptSeg(cx, cz, ax, az, bx, bz),
+      ptSeg(dx, dz, ax, az, bx, bz),
+    );
+  };
+
+  for (const city of CITY_PRESETS) {
+    const fb = getOfflineFallbackForCoords(city.lat, city.lon);
+    assert.ok(fb, `Missing offline fallback for ${city.name}`);
+    const parsed = parseOverpassData(fb.data, fb.lat, fb.lon);
+
+    for (const b of parsed.buildings) {
+      for (const r of parsed.roads) {
+        let minD = Infinity;
+        for (let i = 0; i < r.points.length - 1; i++) {
+          const ra = r.points[i];
+          const rb = r.points[i + 1];
+          for (let j = 0; j < b.footprint.length; j++) {
+            const ba = b.footprint[j];
+            const bb = b.footprint[(j + 1) % b.footprint.length];
+            minD = Math.min(minD, segDist(ra.x, ra.z, rb.x, rb.z, ba.x, ba.z, bb.x, bb.z));
+          }
+        }
+        assert.ok(
+          minD >= r.width * 0.5,
+          `${fb.name}: building ${b.id} (${b.name}) overlaps road ${r.id} (${r.name}), minD=${minD.toFixed(1)} < ${r.width * 0.5}`,
+        );
+      }
+    }
+  }
+});

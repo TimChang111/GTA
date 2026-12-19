@@ -84,16 +84,16 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
         { lat: 31.2348, lon: 121.5015 },
       ],
     },
-    // Dongtai Road (东泰路 - Secondary)
+    // Dongtai Road (东泰路 - Secondary, branching cleanly southeast away from Century Ave)
     {
       type: 'way',
       id: 100004,
       tags: { highway: 'secondary', name: '东泰路' },
       geometry: [
         { lat: 31.2392, lon: 121.5008 },
-        { lat: 31.2381, lon: 121.5022 },
-        { lat: 31.2368, lon: 121.5034 },
-        { lat: 31.2352, lon: 121.5044 },
+        { lat: 31.2396, lon: 121.5021 },
+        { lat: 31.2395, lon: 121.5034 },
+        { lat: 31.2393, lon: 121.5048 },
       ],
     },
     // Huayuanshiqiao Road (花园石桥路 - Secondary)
@@ -195,51 +195,51 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 100013,
       tags: { highway: 'service', name: '国金中心通道' },
       geometry: [
-        { lat: 31.2397, lon: 121.4994 },
-        { lat: 31.2388, lon: 121.4988 },
-        { lat: 31.2382, lon: 121.4995 },
+        { lat: 31.2397, lon: 121.4998 },
+        { lat: 31.2389, lon: 121.5001 },
+        { lat: 31.2375, lon: 121.4999 },
       ],
     },
 
-    // --- Buildings: Iconic Shanghai Lujiazui Footprints ---
-    // Shanghai Tower (上海中心大厦 - 632m)
+    // --- Buildings: Iconic Shanghai Lujiazui Footprints (cleared cleanly off road corridors) ---
+    // Shanghai Tower (上海中心大厦 - 632m, east of Yincheng Middle Rd)
     {
       type: 'way',
       id: 200001,
       tags: { building: 'commercial', name: '上海中心大厦', height: '240' },
       geometry: [
-        { lat: 31.2361, lon: 121.5009 },
-        { lat: 31.2365, lon: 121.5015 },
-        { lat: 31.2362, lon: 121.5021 },
-        { lat: 31.2356, lon: 121.5020 },
-        { lat: 31.2355, lon: 121.5013 },
-        { lat: 31.2361, lon: 121.5009 },
+        { lat: 31.2361, lon: 121.5016 },
+        { lat: 31.2365, lon: 121.5020 },
+        { lat: 31.2362, lon: 121.5024 },
+        { lat: 31.2356, lon: 121.5023 },
+        { lat: 31.2355, lon: 121.5017 },
+        { lat: 31.2361, lon: 121.5016 },
       ],
     },
-    // Jin Mao Tower (金茂大厦)
+    // Jin Mao Tower (金茂大厦 - positioned cleanly north of Century Ave & south of Dongtai Rd)
     {
       type: 'way',
       id: 200002,
       tags: { building: 'commercial', name: '金茂大厦', height: '195' },
       geometry: [
-        { lat: 31.2379, lon: 121.5015 },
-        { lat: 31.2384, lon: 121.5019 },
-        { lat: 31.2381, lon: 121.5025 },
-        { lat: 31.2376, lon: 121.5021 },
-        { lat: 31.2379, lon: 121.5015 },
+        { lat: 31.2384, lon: 121.5024 },
+        { lat: 31.2390, lon: 121.5024 },
+        { lat: 31.2390, lon: 121.5030 },
+        { lat: 31.2384, lon: 121.5030 },
+        { lat: 31.2384, lon: 121.5024 },
       ],
     },
-    // Shanghai World Financial Center (上海环球金融中心)
+    // Shanghai World Financial Center (上海环球金融中心 - south of Huayuanshiqiao Rd)
     {
       type: 'way',
       id: 200003,
       tags: { building: 'commercial', name: '上海环球金融中心', height: '215' },
       geometry: [
-        { lat: 31.2369, lon: 121.5026 },
-        { lat: 31.2374, lon: 121.5032 },
-        { lat: 31.2369, lon: 121.5037 },
-        { lat: 31.2364, lon: 121.5031 },
-        { lat: 31.2369, lon: 121.5026 },
+        { lat: 31.2364, lon: 121.5026 },
+        { lat: 31.2370, lon: 121.5026 },
+        { lat: 31.2370, lon: 121.5032 },
+        { lat: 31.2364, lon: 121.5032 },
+        { lat: 31.2364, lon: 121.5026 },
       ],
     },
     // Shanghai IFC North Tower (国金中心北座)
@@ -255,31 +255,31 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
         { lat: 31.2392, lon: 121.4989 },
       ],
     },
-    // Shanghai IFC South Tower (国金中心南座)
+    // Shanghai IFC South Tower (国金中心南座 - shifted slightly east of Fenghe Rd)
     {
       type: 'way',
       id: 200005,
       tags: { building: 'commercial', name: '国金中心南座', 'building:levels': '46' },
       geometry: [
-        { lat: 31.2384, lon: 121.4981 },
-        { lat: 31.2389, lon: 121.4986 },
+        { lat: 31.2379, lon: 121.4990 },
         { lat: 31.2384, lon: 121.4990 },
-        { lat: 31.2379, lon: 121.4985 },
-        { lat: 31.2384, lon: 121.4981 },
+        { lat: 31.2384, lon: 121.4997 },
+        { lat: 31.2379, lon: 121.4997 },
+        { lat: 31.2379, lon: 121.4990 },
       ],
     },
-    // Oriental Pearl Base (东方明珠)
+    // Oriental Pearl Base (东方明珠 - clear north-west of Lujiazui Ring Rd)
     {
       type: 'way',
       id: 200006,
       tags: { building: 'tower', name: '东方明珠广播电视塔', height: '180' },
       geometry: [
-        { lat: 31.2422, lon: 121.4972 },
-        { lat: 31.2426, lon: 121.4976 },
-        { lat: 31.2424, lon: 121.4982 },
-        { lat: 31.2419, lon: 121.4980 },
-        { lat: 31.2418, lon: 121.4974 },
-        { lat: 31.2422, lon: 121.4972 },
+        { lat: 31.2430, lon: 121.4972 },
+        { lat: 31.2435, lon: 121.4976 },
+        { lat: 31.2433, lon: 121.4981 },
+        { lat: 31.2428, lon: 121.4979 },
+        { lat: 31.2427, lon: 121.4974 },
+        { lat: 31.2430, lon: 121.4972 },
       ],
     },
     // Bank of China Tower (中银大厦)
@@ -325,11 +325,11 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 200010,
       tags: { building: 'commercial', name: '正大广场', 'building:levels': '11' },
       geometry: [
-        { lat: 31.2406, lon: 121.4976 },
-        { lat: 31.2413, lon: 121.4976 },
-        { lat: 31.2413, lon: 121.4985 },
-        { lat: 31.2406, lon: 121.4985 },
-        { lat: 31.2406, lon: 121.4976 },
+        { lat: 31.2399, lon: 121.4978 },
+        { lat: 31.2405, lon: 121.4978 },
+        { lat: 31.2405, lon: 121.4984 },
+        { lat: 31.2399, lon: 121.4984 },
+        { lat: 31.2399, lon: 121.4978 },
       ],
     },
     {
@@ -337,11 +337,11 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 200011,
       tags: { building: 'office', 'building:levels': '32' },
       geometry: [
-        { lat: 31.2426, lon: 121.5015 },
-        { lat: 31.2432, lon: 121.5015 },
-        { lat: 31.2432, lon: 121.5024 },
-        { lat: 31.2426, lon: 121.5024 },
-        { lat: 31.2426, lon: 121.5015 },
+        { lat: 31.2430, lon: 121.5015 },
+        { lat: 31.2436, lon: 121.5015 },
+        { lat: 31.2436, lon: 121.5023 },
+        { lat: 31.2430, lon: 121.5023 },
+        { lat: 31.2430, lon: 121.5015 },
       ],
     },
     {
@@ -349,11 +349,11 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 200012,
       tags: { building: 'office', 'building:levels': '28' },
       geometry: [
-        { lat: 31.2415, lon: 121.5032 },
-        { lat: 31.2421, lon: 121.5032 },
-        { lat: 31.2421, lon: 121.5042 },
-        { lat: 31.2415, lon: 121.5042 },
-        { lat: 31.2415, lon: 121.5032 },
+        { lat: 31.2414, lon: 121.5038 },
+        { lat: 31.2420, lon: 121.5038 },
+        { lat: 31.2420, lon: 121.5045 },
+        { lat: 31.2414, lon: 121.5045 },
+        { lat: 31.2414, lon: 121.5038 },
       ],
     },
     {
@@ -361,11 +361,11 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 200013,
       tags: { building: 'yes' },
       geometry: [
-        { lat: 31.2392, lon: 121.5038 },
-        { lat: 31.2399, lon: 121.5038 },
-        { lat: 31.2399, lon: 121.5045 },
-        { lat: 31.2392, lon: 121.5045 },
-        { lat: 31.2392, lon: 121.5038 },
+        { lat: 31.2397, lon: 121.50395 },
+        { lat: 31.2402, lon: 121.50395 },
+        { lat: 31.2402, lon: 121.50455 },
+        { lat: 31.2397, lon: 121.50455 },
+        { lat: 31.2397, lon: 121.50395 },
       ],
     },
     {
@@ -397,11 +397,11 @@ export const SHANGHAI_LUJIAZUI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 200016,
       tags: { building: 'yes' },
       geometry: [
-        { lat: 31.2362, lon: 121.4991 },
-        { lat: 31.2370, lon: 121.4991 },
-        { lat: 31.2370, lon: 121.5002 },
-        { lat: 31.2362, lon: 121.5002 },
-        { lat: 31.2362, lon: 121.4991 },
+        { lat: 31.2356, lon: 121.4992 },
+        { lat: 31.2363, lon: 121.4992 },
+        { lat: 31.2363, lon: 121.5002 },
+        { lat: 31.2356, lon: 121.5002 },
+        { lat: 31.2356, lon: 121.4992 },
       ],
     },
     {
@@ -789,11 +789,11 @@ export const CHONGQING_JIEFANGBEI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 520001,
       tags: { building: 'commercial', name: '重庆环球金融中心 WFC', height: '190' },
       geometry: [
-        { lat: 29.5576, lon: 106.5774 },
-        { lat: 29.5582, lon: 106.5774 },
-        { lat: 29.5582, lon: 106.5781 },
-        { lat: 29.5576, lon: 106.5781 },
-        { lat: 29.5576, lon: 106.5774 },
+        { lat: 29.5572, lon: 106.5784 },
+        { lat: 29.5578, lon: 106.5784 },
+        { lat: 29.5578, lon: 106.5791 },
+        { lat: 29.5572, lon: 106.5791 },
+        { lat: 29.5572, lon: 106.5784 },
       ],
     },
     {
@@ -801,11 +801,11 @@ export const CHONGQING_JIEFANGBEI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 520002,
       tags: { building: 'commercial', name: '重庆国泰艺术中心', 'building:levels': '9' },
       geometry: [
-        { lat: 29.5584, lon: 106.5761 },
-        { lat: 29.5591, lon: 106.5761 },
-        { lat: 29.5591, lon: 106.5771 },
-        { lat: 29.5584, lon: 106.5771 },
-        { lat: 29.5584, lon: 106.5761 },
+        { lat: 29.5586, lon: 106.5768 },
+        { lat: 29.5592, lon: 106.5768 },
+        { lat: 29.5592, lon: 106.5776 },
+        { lat: 29.5586, lon: 106.5776 },
+        { lat: 29.5586, lon: 106.5768 },
       ],
     },
     {
@@ -813,11 +813,11 @@ export const CHONGQING_JIEFANGBEI_OFFLINE_SAMPLE: OsmOverpassResponse = {
       id: 520003,
       tags: { building: 'commercial', name: '重百大楼', 'building:levels': '28' },
       geometry: [
-        { lat: 29.5564, lon: 106.5762 },
-        { lat: 29.5570, lon: 106.5762 },
-        { lat: 29.5570, lon: 106.5769 },
-        { lat: 29.5564, lon: 106.5769 },
-        { lat: 29.5564, lon: 106.5762 },
+        { lat: 29.5567, lon: 106.5742 },
+        { lat: 29.5573, lon: 106.5742 },
+        { lat: 29.5573, lon: 106.5750 },
+        { lat: 29.5567, lon: 106.5750 },
+        { lat: 29.5567, lon: 106.5742 },
       ],
     },
     {
