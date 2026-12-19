@@ -1,0 +1,6 @@
+{
+  "name": "華夏路網 3D — 大陸真實 OSM 城市駕駛原型",
+  "description": "基於 OpenStreetMap Overpass API 與 Three.js 的 3D 網頁城市駕駛原型，即時還原上海陸家嘴、北京國貿、成都春熙路、重慶解放碑真實路網、建築輪廓與水系。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,115 @@
+import type { CityPreset, RoadTier, RoadTierStyle } from './types';
+
+export const BBOX_HALF_SPAN = 0.0055; // ~1.1km x 1.1km around center
+
+export const OVERPASS_ENDPOINTS: readonly string[] = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+];
+
+export const CITY_PRESETS: readonly CityPreset[] = [
+  {
+    id: 'shanghai-lujiazui',
+    name: '上海陸家嘴',
+    subtitle: '浦東核心金融區 · 世紀大道 / 陸家嘴環路',
+    lat: 31.2397,
+    lon: 121.4998,
+  },
+  {
+    id: 'beijing-guomao',
+    name: '北京國貿 CBD',
+    subtitle: '朝陽商務核心區 · 建國門外大街 / 東三環',
+    lat: 39.9087,
+    lon: 116.4605,
+  },
+  {
+    id: 'chengdu-chunxi',
+    name: '成都春熙路 / 太古里',
+    subtitle: '錦江核心商圈 · 紅星路 / 總府路 / 東大街',
+    lat: 30.6562,
+    lon: 104.0815,
+  },
+  {
+    id: 'chongqing-jiefangbei',
+    name: '重慶解放碑',
+    subtitle: '渝中半島立體路網 · 民族路 / 民權路 / 滄白路',
+    lat: 29.5572,
+    lon: 106.577,
+  },
+];
+
+export const ROAD_TIER_STYLES: Record<RoadTier, RoadTierStyle> = {
+  motorway: {
+    tier: 'motorway',
+    labelZh: '快速路 / 高速',
+    width: 18,
+    y: 0.14,
+    color: 0x333942,
+    dashColor: 'yellow',
+    dashLength: 5.5,
+    gapLength: 5.5,
+    dashWidth: 0.34,
+    isMainRoad: true,
+  },
+  primary: {
+    tier: 'primary',
+    labelZh: '主幹道',
+    width: 14,
+    y: 0.12,
+    color: 0x3e4550,
+    dashColor: 'yellow',
+    dashLength: 4.5,
+    gapLength: 4.5,
+    dashWidth: 0.28,
+    isMainRoad: true,
+  },
+  secondary: {
+    tier: 'secondary',
+    labelZh: '次幹道',
+    width: 11,
+    y: 0.10,
+    color: 0x4d5561,
+    dashColor: 'white',
+    dashLength: 4.0,
+    gapLength: 4.5,
+    dashWidth: 0.24,
+    isMainRoad: true,
+  },
+  tertiary: {
+    tier: 'tertiary',
+    labelZh: '支路幹道',
+    width: 8,
+    y: 0.08,
+    color: 0x626b78,
+    dashColor: 'white',
+    dashLength: 3.2,
+    gapLength: 4.0,
+    dashWidth: 0.20,
+    isMainRoad: true,
+  },
+  residential: {
+    tier: 'residential',
+    labelZh: '社區 / 一般道路',
+    width: 6,
+    y: 0.06,
+    color: 0x7c8694,
+    dashColor: 'white',
+    dashLength: 2.5,
+    gapLength: 3.8,
+    dashWidth: 0.15,
+    isMainRoad: false,
+  },
+  service: {
+    tier: 'service',
+    labelZh: '內部 / 步行道',
+    width: 3.5,
+    y: 0.04,
+    color: 0x9aa4b2,
+    dashColor: 'none',
+    dashLength: 0,
+    gapLength: 0,
+    dashWidth: 0,
+    isMainRoad: false,
+  },
+};
