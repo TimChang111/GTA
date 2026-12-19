@@ -74,7 +74,8 @@ export function TopHud({
               data-testid="hud-counts"
               className="text-[10px] md:text-[11px] text-slate-600 font-telemetry whitespace-nowrap"
             >
-              道路 {roadCount} · 建築 {buildingCount}
+              道路 {roadCount.toLocaleString()} · 建築 {buildingCount.toLocaleString()}
+              {telemetry.fps ? ` · ${telemetry.fps} FPS` : ''}
             </div>
           </div>
         </div>
@@ -103,9 +104,8 @@ export function TopHud({
           </div>
         </div>
 
-        {/* Right: Camera Switch + Utility Icon Controls */}
+        {/* Right: 3-Mode Camera Switch (V cycles chase → hood → god; hold C look-back) */}
         <div className="pointer-events-auto order-2 md:order-3 flex items-center gap-1 md:gap-1.5">
-          {/* Segmented Camera Mode Switch */}
           <div
             role="group"
             aria-label="視角切換"
@@ -115,37 +115,55 @@ export function TopHud({
               type="button"
               tabIndex={-1}
               aria-pressed={cameraMode === 'chase'}
+              title="第三人稱追尾 (V 切換 / 按住 C 回頭看)"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onSetCameraMode('chase');
               }}
-              className={`flex items-center gap-1 px-2 py-1.5 md:px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 cameraMode === 'chase'
                   ? 'bg-[#d9532f] text-white'
                   : 'text-slate-700 hover:bg-slate-200/70'
               }`}
             >
               <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">跟車視角</span>
-              <span className="sm:hidden">跟車</span>
+              <span className="hidden md:inline">追尾</span>
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-pressed={cameraMode === 'hood'}
+              title="第一人稱車頭駕駛視角 (V 切換)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSetCameraMode('hood');
+              }}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                cameraMode === 'hood'
+                  ? 'bg-[#d9532f] text-white'
+                  : 'text-slate-700 hover:bg-slate-200/70'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden md:inline">車頭</span>
             </button>
             <button
               type="button"
               tabIndex={-1}
               aria-pressed={cameraMode === 'god'}
+              title="上帝鳥瞰視角 (V 切換)"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onSetCameraMode('god');
               }}
-              className={`flex items-center gap-1 px-2 py-1.5 md:px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 cameraMode === 'god'
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-700 hover:bg-slate-200/70'
               }`}
             >
               <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">上帝鳥瞰</span>
-              <span className="sm:hidden">鳥瞰</span>
+              <span className="hidden md:inline">鳥瞰</span>
             </button>
           </div>
 

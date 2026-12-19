@@ -2,7 +2,15 @@ import * as THREE from 'three';
 
 export interface TestVehicleRig {
   group: THREE.Group;
-  updateVisuals: (steerAngle: number, wheelSpin: number, braking: boolean) => void;
+  bodyPivot: THREE.Group;
+  updateVisuals: (
+    steerAngle: number,
+    wheelSpin: number,
+    braking: boolean,
+    pitch?: number,
+    roll?: number,
+    drifting?: boolean,
+  ) => void;
   dispose: () => void;
 }
 
@@ -48,20 +56,26 @@ function createHeadlightBeamTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Builds a composite procedural 3D test vehicle (10+ distinct parts) pivoted at bottom-center.
- * Forward direction is +Z so car.rotation.y = heading aligns directly with (sin(h), 0, cos(h)).
+ * Builds a composite procedural 3D test vehicle with suspension `bodyPivot`
+ * for expressive acceleration squat, braking dive, cornering roll, and glowing taillights.
+ * Forward direction is +Z so car.rotation.y = heading aligns with (sin(h), 0, cos(h)).
  */
 export function createTestVehicle(): TestVehicleRig {
   const group = new THREE.Group();
   group.name = 'test-vehicle';
 
+  // Suspension pivot keeps wheels planted while the upper chassis pitches & rolls dynamically
+  const bodyPivot = new THREE.Group();
+  bodyPivot.name = 'vehicle-body-pivot';
+  bodyPivot.position.set(0, 0.36, 0);
+  group.add(bodyPivot);
+
   const geos: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
   const texs: THREE.Texture[] = [];
 
-  // Materials with distinct roughness/metalness contrast
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: 0xd9532f, // Crisp signal vermilion prototype body for instant visual clarity over greyscale roads
+    color: 0xd9532f,
     roughness: 0.36,
     metalness: 0.18,
   });
@@ -99,62 +113,65 @@ export function createTestVehicle(): TestVehicleRig {
   });
   mats.push(bodyMat, trimMat, glassMat, tireMat, rimMat, headlightMat, taillightMat);
 
+  // Offsets inside bodyPivot subtract 0.36 from original ground-based Y positions
+  const yOff = -0.36;
+
   // 1. Lower skirt / bumper deck
   const skirtGeo = new THREE.BoxGeometry(2.02, 0.26, 4.46);
   const skirt = new THREE.Mesh(skirtGeo, trimMat);
-  skirt.position.set(0, 0.44, 0);
+  skirt.position.set(0, 0.44 + yOff, 0);
   skirt.castShadow = true;
-  group.add(skirt);
+  bodyPivot.add(skirt);
   geos.push(skirtGeo);
 
   // 2. Main sculpted chassis hull
   const bodyGeo = new THREE.BoxGeometry(1.96, 0.56, 4.32);
   const body = new THREE.Mesh(bodyGeo, bodyMat);
-  body.position.set(0, 0.78, 0);
+  body.position.set(0, 0.78 + yOff, 0);
   body.castShadow = true;
   body.receiveShadow = true;
-  group.add(body);
+  bodyPivot.add(body);
   geos.push(bodyGeo);
 
   // 3. Cabin greenhouse (glass)
   const cabinGeo = new THREE.BoxGeometry(1.68, 0.54, 2.24);
   const cabin = new THREE.Mesh(cabinGeo, glassMat);
-  cabin.position.set(0, 1.28, -0.22);
+  cabin.position.set(0, 1.28 + yOff, -0.22);
   cabin.castShadow = true;
-  group.add(cabin);
+  bodyPivot.add(cabin);
   geos.push(cabinGeo);
 
   // 4. Roof panel cap
   const roofGeo = new THREE.BoxGeometry(1.62, 0.08, 1.98);
   const roof = new THREE.Mesh(roofGeo, bodyMat);
-  roof.position.set(0, 1.56, -0.24);
-  group.add(roof);
+  roof.position.set(0, 1.56 + yOff, -0.24);
+  bodyPivot.add(roof);
   geos.push(roofGeo);
 
-  // 5. Roof LiDAR / test survey beacon puck (subtle nod to road-mapping test car)
+  // 5. Roof LiDAR / test survey beacon puck
   const lidarGeo = new THREE.CylinderGeometry(0.18, 0.22, 0.16, 16);
   const lidar = new THREE.Mesh(lidarGeo, trimMat);
-  lidar.position.set(0, 1.67, -0.18);
-  group.add(lidar);
+  lidar.position.set(0, 1.67 + yOff, -0.18);
+  bodyPivot.add(lidar);
   geos.push(lidarGeo);
 
-  // 6. Front grille & hood chevron indicator
+  // 6. Front grille
   const grilleGeo = new THREE.BoxGeometry(1.24, 0.24, 0.08);
   const grille = new THREE.Mesh(grilleGeo, trimMat);
-  grille.position.set(0, 0.68, 2.18);
-  group.add(grille);
+  grille.position.set(0, 0.68 + yOff, 2.18);
+  bodyPivot.add(grille);
   geos.push(grilleGeo);
 
-  // 7. Bright directional headlights (+Z front)
+  // 7. Headlights (+Z front)
   const headGeo = new THREE.BoxGeometry(0.42, 0.16, 0.1);
   const headL = new THREE.Mesh(headGeo, headlightMat);
-  headL.position.set(-0.68, 0.78, 2.18);
+  headL.position.set(-0.68, 0.78 + yOff, 2.18);
   const headR = new THREE.Mesh(headGeo, headlightMat);
-  headR.position.set(0.68, 0.78, 2.18);
-  group.add(headL, headR);
+  headR.position.set(0.68, 0.78 + yOff, 2.18);
+  bodyPivot.add(headL, headR);
   geos.push(headGeo);
 
-  // Forward directional headlight beam projection on the asphalt (clear heading cue in God & Chase view)
+  // Forward directional headlight beam projection on the asphalt
   const beamTex = createHeadlightBeamTexture();
   texs.push(beamTex);
   const beamMat = new THREE.MeshBasicMaterial({
@@ -171,19 +188,19 @@ export function createTestVehicle(): TestVehicleRig {
   group.add(beamMesh);
   geos.push(beamGeo);
 
-  // 8. Rear taillights (-Z back)
-  const tailGeo = new THREE.BoxGeometry(0.48, 0.14, 0.08);
+  // 8. Rear taillights (-Z back, glow sharply on brake & handbrake drift)
+  const tailGeo = new THREE.BoxGeometry(0.5, 0.15, 0.08);
   const tailL = new THREE.Mesh(tailGeo, taillightMat);
-  tailL.position.set(-0.66, 0.80, -2.18);
+  tailL.position.set(-0.66, 0.8 + yOff, -2.18);
   const tailR = new THREE.Mesh(tailGeo, taillightMat);
-  tailR.position.set(0.66, 0.80, -2.18);
-  group.add(tailL, tailR);
+  tailR.position.set(0.66, 0.8 + yOff, -2.18);
+  bodyPivot.add(tailL, tailR);
   geos.push(tailGeo);
 
   // 9. Four wheels (front pair inside steering pivots)
   const tireGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 16);
   tireGeo.rotateZ(Math.PI / 2);
-  const hubGeo = new THREE.CylinderGeometry(0.20, 0.20, 0.28, 12);
+  const hubGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.28, 12);
   hubGeo.rotateZ(Math.PI / 2);
   geos.push(tireGeo, hubGeo);
 
@@ -231,14 +248,24 @@ export function createTestVehicle(): TestVehicleRig {
 
   return {
     group,
-    updateVisuals: (steerAngle: number, wheelSpin: number, braking: boolean) => {
+    bodyPivot,
+    updateVisuals: (
+      steerAngle: number,
+      wheelSpin: number,
+      braking: boolean,
+      pitch = 0,
+      roll = 0,
+      drifting = false,
+    ) => {
       for (const pivot of frontPivots) {
         pivot.rotation.y = steerAngle;
       }
       for (const wheel of wheelMeshes) {
         wheel.rotation.x = wheelSpin;
       }
-      taillightMat.emissiveIntensity = braking ? 2.8 : 0.85;
+      bodyPivot.rotation.x = pitch;
+      bodyPivot.rotation.z = roll;
+      taillightMat.emissiveIntensity = drifting ? 3.8 : braking ? 3.1 : 0.85;
     },
     dispose: () => {
       geos.forEach((g) => g.dispose());

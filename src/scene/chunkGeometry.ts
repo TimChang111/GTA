@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ChunkData } from '../core/chunkTypes';
+import { CHUNK_SIZE, type ChunkData } from '../core/chunkTypes';
 import { ROAD_TIER_STYLES } from '../core/cities';
 import type { ParsedBuilding, ParsedRoad, ParsedWater, Point2D } from '../core/types';
 
@@ -98,6 +98,8 @@ function pushUpTriColored(
 
 function appendRoadToArrays(
   road: ParsedRoad,
+  originX: number,
+  originZ: number,
   pos: number[],
   norm: number[],
   col: number[],
@@ -110,7 +112,8 @@ function appendRoadToArrays(
 
   const style = ROAD_TIER_STYLES[road.tier];
   const halfW = road.width * 0.5;
-  const y = road.y;
+  // Always read live elevation from ROAD_TIER_STYLES so cached chunks gain cleaner Y-ramp separation without re-importing
+  const y = style.y;
 
   _tmpColor.setHex(style.color);
   const rr = _tmpColor.r;
@@ -118,24 +121,26 @@ function appendRoadToArrays(
   const rb = _tmpColor.b;
 
   for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const dx = b.x - a.x;
-    const dz = b.z - a.z;
+    const ax = pts[i].x - originX;
+    const az = pts[i].z - originZ;
+    const bx = pts[i + 1].x - originX;
+    const bz = pts[i + 1].z - originZ;
+    const dx = bx - ax;
+    const dz = bz - az;
     const len = Math.hypot(dx, dz);
     if (len < 0.05) continue;
 
     const nx = (-dz / len) * halfW;
     const nz = (dx / len) * halfW;
 
-    const alx = a.x - nx;
-    const alz = a.z - nz;
-    const arx = a.x + nx;
-    const arz = a.z + nz;
-    const blx = b.x - nx;
-    const blz = b.z - nz;
-    const brx = b.x + nx;
-    const brz = b.z + nz;
+    const alx = ax - nx;
+    const alz = az - nz;
+    const arx = ax + nx;
+    const arz = az + nz;
+    const blx = bx - nx;
+    const blz = bz - nz;
+    const brx = bx + nx;
+    const brz = bz + nz;
 
     pushUpTriColored(pos, norm, col, y, alx, alz, arx, arz, brx, brz, rr, rg, rb);
     pushUpTriColored(pos, norm, col, y, alx, alz, brx, brz, blx, blz, rr, rg, rb);
@@ -150,17 +155,17 @@ function appendRoadToArrays(
       const cycle = style.dashLength + style.gapLength;
       const margin = Math.min(1.5, len * 0.15);
       const limit = len - margin;
-      const dy = y + 0.012;
+      const dy = y + 0.015;
 
       const dc = style.dashColor === 'yellow' ? YELLOW_DASH_COLOR : WHITE_DASH_COLOR;
       let cursor = margin;
       while (cursor < limit) {
         const end = Math.min(cursor + style.dashLength, limit);
         if (end - cursor >= 0.8) {
-          const sx = a.x + ux * cursor;
-          const sz = a.z + uz * cursor;
-          const ex = a.x + ux * end;
-          const ez = a.z + uz * end;
+          const sx = ax + ux * cursor;
+          const sz = az + uz * cursor;
+          const ex = ax + ux * end;
+          const ez = az + uz * end;
 
           pushUpTriColored(
             dashPos,
@@ -200,14 +205,15 @@ function appendRoadToArrays(
 
   // 6-sided hexagonal disc joint at every connected vertex (exact same y, upward +Y normal)
   for (let i = 0; i < pts.length; i++) {
-    const p = pts[i];
+    const px = pts[i].x - originX;
+    const pz = pts[i].z - originZ;
     for (let s = 0; s < HEX_SIDES; s++) {
       const next = (s + 1) % HEX_SIDES;
-      const ax = p.x + HEX_COS[s] * halfW;
-      const az = p.z + HEX_SIN[s] * halfW;
-      const bx = p.x + HEX_COS[next] * halfW;
-      const bz = p.z + HEX_SIN[next] * halfW;
-      pushUpTriColored(pos, norm, col, y, p.x, p.z, ax, az, bx, bz, rr, rg, rb);
+      const ax = px + HEX_COS[s] * halfW;
+      const az = pz + HEX_SIN[s] * halfW;
+      const bx = px + HEX_COS[next] * halfW;
+      const bz = pz + HEX_SIN[next] * halfW;
+      pushUpTriColored(pos, norm, col, y, px, pz, ax, az, bx, bz, rr, rg, rb);
     }
   }
 }
@@ -224,6 +230,8 @@ function signedAreaXZ(pts: readonly Point2D[]): number {
 
 function appendBuildingToArrays(
   b: ParsedBuilding,
+  originX: number,
+  originZ: number,
   pos: number[],
   norm: number[],
   col: number[],
@@ -244,13 +252,19 @@ function appendBuildingToArrays(
   const wallG = roofG * 0.91;
   const wallB = roofB * 0.92;
 
+  // Pre-subtract chunk origin in double precision so Float32Array values stay tightly centered
+  const localFp: Point2D[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    localFp[i] = { x: fp[i].x - originX, z: fp[i].z - originZ };
+  }
+
   // Ensure outward-facing wall normals regardless of CW/CCW OSM ring ordering
-  const isCW = signedAreaXZ(fp) > 0;
+  const isCW = signedAreaXZ(localFp) > 0;
 
   // 1) Side walls (quads directly written to Float32Array source)
   for (let i = 0; i < n; i++) {
-    const a = fp[i];
-    const c = fp[(i + 1) % n];
+    const a = localFp[i];
+    const c = localFp[(i + 1) % n];
     const dx = c.x - a.x;
     const dz = c.z - a.z;
     const len = Math.hypot(dx, dz);
@@ -287,7 +301,7 @@ function appendBuildingToArrays(
   }
 
   // 2) Roof cap (earcut triangulation using Vector2(x, -z) anti-mirroring)
-  const contour = fp.map((p) => new THREE.Vector2(p.x, -p.z));
+  const contour = localFp.map((p) => new THREE.Vector2(p.x, -p.z));
   let tris: number[][];
   try {
     tris = THREE.ShapeUtils.triangulateShape(contour, []);
@@ -297,18 +311,28 @@ function appendBuildingToArrays(
 
   for (let i = 0; i < tris.length; i++) {
     const tri = tris[i];
-    const p0 = fp[tri[0]];
-    const p1 = fp[tri[1]];
-    const p2 = fp[tri[2]];
+    const p0 = localFp[tri[0]];
+    const p1 = localFp[tri[1]];
+    const p2 = localFp[tri[2]];
     if (!p0 || !p1 || !p2) continue;
     pushUpTriColored(pos, norm, col, h, p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, roofR, roofG, roofB);
   }
 }
 
-function appendWaterToArrays(water: ParsedWater, pos: number[], norm: number[]): void {
+function appendWaterToArrays(
+  water: ParsedWater,
+  originX: number,
+  originZ: number,
+  pos: number[],
+  norm: number[],
+): void {
   const poly = water.polygon;
   if (poly.length < 3) return;
-  const contour = poly.map((p) => new THREE.Vector2(p.x, -p.z));
+  const localPoly: Point2D[] = new Array(poly.length);
+  for (let i = 0; i < poly.length; i++) {
+    localPoly[i] = { x: poly[i].x - originX, z: poly[i].z - originZ };
+  }
+  const contour = localPoly.map((p) => new THREE.Vector2(p.x, -p.z));
   let tris: number[][];
   try {
     tris = THREE.ShapeUtils.triangulateShape(contour, []);
@@ -318,9 +342,9 @@ function appendWaterToArrays(water: ParsedWater, pos: number[], norm: number[]):
   const y = 0.01;
   for (let i = 0; i < tris.length; i++) {
     const tri = tris[i];
-    const a = poly[tri[0]];
-    const b = poly[tri[1]];
-    const c = poly[tri[2]];
+    const a = localPoly[tri[0]];
+    const b = localPoly[tri[1]];
+    const c = localPoly[tri[2]];
     if (!a || !b || !c) continue;
     const crossY = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z);
     if (crossY >= 0) {
@@ -353,7 +377,8 @@ export interface BuiltChunkGroup {
 }
 
 /**
- * Builds one 400m x 400m spatial chunk directly into compact Float32Array BufferGeometries:
+ * Builds one 400m x 400m spatial chunk directly into compact Float32Array BufferGeometries
+ * in local coordinates relative to `(chunkCenterX, chunkCenterZ)` for floating-origin precision:
  * - Roads: segment quads + 6-sided hex disc joints (1 draw call per chunk)
  * - Dashes: yellow & white tangent-aligned dashes (1 draw call per chunk)
  * - Buildings: bevel-free extruded Float32Array mesh, castShadow disabled (1 draw call per chunk)
@@ -365,13 +390,19 @@ export function buildChunkMeshGroup(
 ): BuiltChunkGroup {
   const group = new THREE.Group();
   group.name = `chunk-${chunk.key}`;
+
+  const chunkCenterX = (chunk.cx + 0.5) * CHUNK_SIZE;
+  const chunkCenterZ = (chunk.cz + 0.5) * CHUNK_SIZE;
+  group.userData.chunkCenterX = chunkCenterX;
+  group.userData.chunkCenterZ = chunkCenterZ;
+
   const geometries: THREE.BufferGeometry[] = [];
 
   if (chunk.waters.length > 0) {
     const wPos: number[] = [];
     const wNorm: number[] = [];
     for (const w of chunk.waters) {
-      appendWaterToArrays(w, wPos, wNorm);
+      appendWaterToArrays(w, chunkCenterX, chunkCenterZ, wPos, wNorm);
     }
     if (wPos.length > 0) {
       const geo = createBufferGeometryFromArrays(wPos, wNorm);
@@ -392,7 +423,7 @@ export function buildChunkMeshGroup(
     const dCol: number[] = [];
 
     for (const road of chunk.roads) {
-      appendRoadToArrays(road, rPos, rNorm, rCol, dPos, dNorm, dCol);
+      appendRoadToArrays(road, chunkCenterX, chunkCenterZ, rPos, rNorm, rCol, dPos, dNorm, dCol);
     }
 
     if (rPos.length > 0) {
@@ -418,7 +449,7 @@ export function buildChunkMeshGroup(
     const bNorm: number[] = [];
     const bCol: number[] = [];
     for (const b of chunk.buildings) {
-      appendBuildingToArrays(b, bPos, bNorm, bCol);
+      appendBuildingToArrays(b, chunkCenterX, chunkCenterZ, bPos, bNorm, bCol);
     }
     if (bPos.length > 0) {
       const bGeo = createBufferGeometryFromArrays(bPos, bNorm, bCol);

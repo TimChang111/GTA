@@ -14,6 +14,12 @@ import type {
 } from './core/chunkTypes';
 import { CITY_PRESETS } from './core/cities';
 import { clearCityCache, loadCityOverpassData } from './core/overpass';
+import {
+  formatGeoBoundsZh,
+  isLatLonWithinBounds,
+  latLonToWorld,
+  parseGeoBoundsFromCityName,
+} from './core/teleport';
 import type {
   CameraMode,
   CityPreset,
@@ -75,6 +81,9 @@ export default function App() {
       distance: 0,
     },
     speedKmh: 0,
+    gear: 'N',
+    drifting: false,
+    boosting: false,
     x: 0,
     z: 0,
     headingDeg: 0,
@@ -154,6 +163,9 @@ export default function App() {
             distance: 0,
           },
           speedKmh: 0,
+          gear: 'N',
+          drifting: false,
+          boosting: false,
           x: Math.round(result.cityData.spawn.x),
           z: Math.round(result.cityData.spawn.z),
           headingDeg: ((Math.round((result.cityData.spawn.heading * 180) / Math.PI) % 360) + 360) % 360,
@@ -221,6 +233,9 @@ export default function App() {
         distance: 0,
       },
       speedKmh: 0,
+      gear: 'N',
+      drifting: false,
+      boosting: false,
       x: Math.round(meta.spawn.x),
       z: Math.round(meta.spawn.z),
       headingDeg: ((Math.round((meta.spawn.heading * 180) / Math.PI) % 360) + 360) % 360,
@@ -241,6 +256,47 @@ export default function App() {
     },
     [loadArea, refreshCachedCities, streamedCity],
   );
+
+  const activeCityBounds = streamedCity ? parseGeoBoundsFromCityName(streamedCity.name) : null;
+
+  const handleTeleportToLatLon = useCallback(
+    (lat: number, lon: number, label: string) => {
+      viewportRef.current?.playUiClick();
+      if (!streamedCity) {
+        const preset: CityPreset = {
+          id: `tp-api-${lat.toFixed(4)}-${lon.toFixed(4)}`,
+          name: label,
+          subtitle: '透過 Overpass API 載入區域',
+          lat,
+          lon,
+        };
+        setDrawerOpen(false);
+        void loadArea(lat, lon, preset);
+        return;
+      }
+
+      const target = latLonToWorld(lat, lon, streamedCity.origin);
+      const outOfRange =
+        Boolean(activeCityBounds) && !isLatLonWithinBounds(lat, lon, activeCityBounds!);
+
+      setNotice(
+        outOfRange && activeCityBounds
+          ? `座標 (${lat.toFixed(3)}, ${lon.toFixed(3)}) 超出目前地圖範圍（${formatGeoBoundsZh(activeCityBounds)}），仍已傳送至對應位置。`
+          : `正在傳送至「${label}」並載入附近 400m 區塊...`,
+      );
+      setDrawerOpen(false);
+      viewportRef.current?.teleportToWorld(target.x, target.z, label);
+    },
+    [activeCityBounds, loadArea, streamedCity],
+  );
+
+  const handleTeleportSettled = useCallback((label: string, roadName: string, foundRoad: boolean) => {
+    if (foundRoad) {
+      setNotice(`已傳送至「${label}」，小車已對齊最近主幹道：${roadName}`);
+    } else {
+      setNotice(`已傳送至「${label}」（目前區塊附近無可對齊道路資料，可確認座標是否在檔案範圍內）`);
+    }
+  }, []);
 
   const handleLoadCustomCoords = useCallback(
     (lat: number, lon: number, label: string) => {
@@ -392,9 +448,12 @@ export default function App() {
       }
 
       if (phase === 'playing') {
-        if (e.code === 'KeyV' || e.code === 'KeyC') {
+        if (e.code === 'KeyV') {
           e.preventDefault();
-          setCameraMode((prev) => (prev === 'chase' ? 'god' : 'chase'));
+          // V cycles chase → hood → god → chase (C is reserved for hold-to-look-back inside CityViewport)
+          setCameraMode((prev) =>
+            prev === 'chase' ? 'hood' : prev === 'hood' ? 'god' : 'chase',
+          );
         } else if (e.code === 'KeyR') {
           e.preventDefault();
           viewportRef.current?.respawnCar();
@@ -424,6 +483,7 @@ export default function App() {
         muted={muted}
         touchInputRef={touchInputRef}
         onTelemetry={setTelemetry}
+        onTeleportSettled={handleTeleportSettled}
         onWebGlError={(msg) => setWebglError(msg || null)}
       />
 
@@ -488,6 +548,8 @@ export default function App() {
             open={drawerOpen}
             activeCityId={activeCity.id}
             currentOrigin={currentOrigin}
+            activeCityBounds={activeCityBounds}
+            isStreamedCity={Boolean(streamedCity)}
             source={dataSource}
             endpointUsed={endpointUsed}
             loading={loading}
@@ -498,6 +560,7 @@ export default function App() {
             onSelectCity={handleSelectCity}
             onSelectCachedCity={handleSelectCachedCity}
             onDeleteCachedCity={(id) => void handleDeleteCachedCity(id)}
+            onTeleportToLatLon={handleTeleportToLatLon}
             onLoadCustomCoords={handleLoadCustomCoords}
             onForceRefresh={handleForceRefresh}
             onImportJsonFile={handleImportJsonFile}

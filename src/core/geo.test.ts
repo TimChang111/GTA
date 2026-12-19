@@ -76,15 +76,15 @@ test('road tiers have expected widths and strictly ordered Y elevations to avoid
   assert.equal(classifyRoadTier('footway'), 'service');
 
   assert.equal(ROAD_TIER_STYLES.motorway.width, 18);
-  assert.equal(ROAD_TIER_STYLES.motorway.y, 0.14);
+  assert.equal(ROAD_TIER_STYLES.motorway.y, 0.215);
   assert.equal(ROAD_TIER_STYLES.primary.width, 14);
-  assert.equal(ROAD_TIER_STYLES.primary.y, 0.12);
+  assert.equal(ROAD_TIER_STYLES.primary.y, 0.18);
   assert.equal(ROAD_TIER_STYLES.secondary.width, 11);
-  assert.equal(ROAD_TIER_STYLES.secondary.y, 0.10);
+  assert.equal(ROAD_TIER_STYLES.secondary.y, 0.145);
   assert.equal(ROAD_TIER_STYLES.tertiary.width, 8);
-  assert.equal(ROAD_TIER_STYLES.tertiary.y, 0.08);
+  assert.equal(ROAD_TIER_STYLES.tertiary.y, 0.11);
   assert.equal(ROAD_TIER_STYLES.residential.width, 6);
-  assert.equal(ROAD_TIER_STYLES.residential.y, 0.06);
+  assert.equal(ROAD_TIER_STYLES.residential.y, 0.075);
   assert.equal(ROAD_TIER_STYLES.service.width, 3.5);
   assert.equal(ROAD_TIER_STYLES.service.y, 0.04);
 });

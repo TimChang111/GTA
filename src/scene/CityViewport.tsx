@@ -4,31 +4,42 @@ import { MapControls } from 'three/addons/controls/MapControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { sliceParsedCityIntoChunks } from '../core/chunker';
 import type { CachedCityMeta } from '../core/chunkTypes';
+import { resolveBuildingCollisions } from '../core/collision';
 import { findNearestRoad } from '../core/geo';
+import { findNearestMainRoadSpawnAt } from '../core/teleport';
 import type { CameraMode, GamePhase, NearestRoadInfo, ParsedCityData } from '../core/types';
 import {
   createVehicleState,
   speedToKmh,
   stepVehicle,
+  type GearLabel,
   type VehicleInput,
   type VehicleState,
 } from '../core/vehicle';
 import { ChunkManager } from './chunkManager';
+import { DriftSmokeSystem } from './driftParticles';
 import { SoundEngine } from './soundEngine';
 import { createTestVehicle } from './testVehicle';
 
 export interface DrivingTelemetry {
   road: NearestRoadInfo;
   speedKmh: number;
+  gear: GearLabel;
+  drifting: boolean;
+  boosting: boolean;
   x: number;
   z: number;
   headingDeg: number;
   loadedChunks?: number;
+  fps?: number;
+  renderOriginX?: number;
+  renderOriginZ?: number;
 }
 
 export interface CityViewportHandle {
   respawnCar: () => void;
   focusCarInGodView: () => void;
+  teleportToWorld: (targetX: number, targetZ: number, label: string) => void;
   playUiClick: () => void;
 }
 
@@ -40,6 +51,7 @@ interface CityViewportProps {
   muted: boolean;
   touchInputRef: React.MutableRefObject<VehicleInput>;
   onTelemetry: (telemetry: DrivingTelemetry) => void;
+  onTeleportSettled?: (label: string, roadName: string, foundRoad: boolean) => void;
   onWebGlError?: (message: string) => void;
 }
 
@@ -49,6 +61,7 @@ const SKY_FOG_COLOR = 0xe6ecf2;
 const _desiredCamPos = new THREE.Vector3();
 const _desiredLookAt = new THREE.Vector3();
 const _currentLookAt = new THREE.Vector3();
+const _camLagOffset = new THREE.Vector3();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -75,7 +88,6 @@ function createArchitecturalGroundTexture(maxAnisotropy: number): THREE.CanvasTe
   ctx.fillStyle = '#d3dce6';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle architectural drafting grid (major + minor ticks)
   ctx.strokeStyle = 'rgba(116, 132, 154, 0.24)';
   ctx.lineWidth = 1;
   const step = size / 8;
@@ -100,7 +112,6 @@ function createArchitecturalGroundTexture(maxAnisotropy: number): THREE.CanvasTe
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  // Exact 100m tile period on the 4800m x 4800m ground plane for seamless infinite snapping
   tex.repeat.set(48, 48);
   tex.anisotropy = Math.min(8, maxAnisotropy);
   return tex;
@@ -112,33 +123,54 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+interface PendingTeleport {
+  x: number;
+  z: number;
+  label: string;
+  startedAt: number;
+  deadline: number;
+}
+
 export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
   function CityViewport(
-    { cityData, streamedCity, cameraMode, phase, muted, touchInputRef, onTelemetry, onWebGlError },
+    {
+      cityData,
+      streamedCity,
+      cameraMode,
+      phase,
+      muted,
+      touchInputRef,
+      onTelemetry,
+      onTeleportSettled,
+      onWebGlError,
+    },
     ref,
   ) {
     const mountRef = useRef<HTMLDivElement | null>(null);
 
-    // Keep latest React props in refs so WebGL effect mounts once and never resets
     const cityDataRef = useRef<ParsedCityData | null>(cityData);
     const streamedCityRef = useRef<CachedCityMeta | null>(streamedCity);
     const cameraModeRef = useRef<CameraMode>(cameraMode);
     const phaseRef = useRef<GamePhase>(phase);
     const onTelemetryRef = useRef(onTelemetry);
+    const onTeleportSettledRef = useRef(onTeleportSettled);
     const onWebGlErrorRef = useRef(onWebGlError);
 
     const soundRef = useRef<SoundEngine | null>(null);
     const vehicleStateRef = useRef<VehicleState>(createVehicleState(0, 0, 0));
     const cameraSnapPendingRef = useRef<boolean>(true);
+    const pendingTeleportRef = useRef<PendingTeleport | null>(null);
     const sceneApiRef = useRef<{
       swapMemoryCity: (data: ParsedCityData) => void;
       swapStreamedCity: (meta: CachedCityMeta) => void;
       applyCameraMode: (mode: CameraMode) => void;
       respawnCar: () => void;
       focusCarInGodView: () => void;
+      teleportToWorld: (tx: number, tz: number, label: string) => void;
     } | null>(null);
 
     onTelemetryRef.current = onTelemetry;
+    onTeleportSettledRef.current = onTeleportSettled;
     onWebGlErrorRef.current = onWebGlError;
 
     useEffect(() => {
@@ -182,6 +214,9 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       },
       focusCarInGodView: () => {
         sceneApiRef.current?.focusCarInGodView();
+      },
+      teleportToWorld: (tx: number, tz: number, label: string) => {
+        sceneApiRef.current?.teleportToWorld(tx, tz, label);
       },
       playUiClick: () => {
         soundRef.current?.playClick();
@@ -239,13 +274,13 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       scene.environment = envRT.texture;
       pmremGenerator.dispose();
 
-      // Camera
+      // Camera (60° base FOV in chase view, expanding dynamically to ~74° at 160 km/h)
       const width = container.clientWidth || window.innerWidth;
       const height = container.clientHeight || window.innerHeight;
-      const camera = new THREE.PerspectiveCamera(54, width / height, 0.5, 2600);
+      const camera = new THREE.PerspectiveCamera(60, width / height, 0.5, 2600);
       camera.position.set(160, 145, 210);
 
-      // MapControls for God / Bird's-Eye View (supports drag pan, right-drag orbit, wheel & two-finger pinch zoom)
+      // MapControls for God / Bird's-Eye View
       const controls = new MapControls(camera, renderer.domElement);
       controls.enableDamping = !isSoftwareGl;
       controls.dampingFactor = 0.08;
@@ -282,7 +317,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       rimLight.position.set(-200, 160, -180);
       scene.add(rimLight);
 
-      // Extended architectural base tabletop with seamless 100m infinite snapping
+      // Extended architectural base tabletop with seamless 100m world-locked snapping in render space
       const groundTex = createArchitecturalGroundTexture(renderer.capabilities.getMaxAnisotropy());
       const groundGeo = new THREE.PlaneGeometry(4800, 4800, 1, 1);
       groundGeo.rotateX(-Math.PI / 2);
@@ -297,27 +332,61 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       groundMesh.receiveShadow = true;
       scene.add(groundMesh);
 
-      // Test Vehicle Rig
+      // Test Vehicle Rig (with suspension pitch/roll bodyPivot)
       const vehicleRig = createTestVehicle();
       vehicleRig.group.position.set(0, 0.145, 0);
       scene.add(vehicleRig.group);
+
+      // Tire smoke particle emitter for handbrake drifts
+      const smokeSystem = new DriftSmokeSystem(scene);
 
       // Sound Engine
       const sound = new SoundEngine();
       sound.setMuted(muted);
       soundRef.current = sound;
 
-      // Dynamic 400m Chunk Streaming Manager (LOAD_RADIUS=2, UNLOAD_RADIUS=3)
+      // Dynamic 400m Chunk Streaming Manager with Floating Origin
       const chunkManager = new ChunkManager(scene);
+
+      // Subtle collision shake state
+      let shakeTimer = 0;
+      let shakeIntensity = 0;
+      let smoothedTurnLag = 0;
 
       const getActiveSpawn = () => {
         if (streamedCityRef.current) return streamedCityRef.current.spawn;
         return cityDataRef.current?.spawn ?? null;
       };
 
-      const emitTelemetryNow = () => {
+      const snapGroundToVehicle = (worldX: number, worldZ: number) => {
+        const ro = chunkManager.renderOrigin;
+        const snappedWorldX = Math.floor(worldX / 100) * 100;
+        const snappedWorldZ = Math.floor(worldZ / 100) * 100;
+        groundMesh.position.set(snappedWorldX - ro.x, -0.02, snappedWorldZ - ro.z);
+      };
+
+      const syncVehicleMesh = (v: VehicleState) => {
+        const rx = chunkManager.toRenderX(v.x);
+        const rz = chunkManager.toRenderZ(v.z);
+        vehicleRig.group.position.set(rx, 0.145, rz);
+        vehicleRig.group.rotation.y = v.heading;
+        vehicleRig.updateVisuals(v.steerAngle, v.wheelSpin, v.braking, v.pitch, v.roll, v.drifting);
+        snapGroundToVehicle(v.x, v.z);
+      };
+
+      const applyOriginShift = (deltaX: number, deltaZ: number) => {
+        camera.position.x -= deltaX;
+        camera.position.z -= deltaZ;
+        _currentLookAt.x -= deltaX;
+        _currentLookAt.z -= deltaZ;
+        controls.target.x -= deltaX;
+        controls.target.z -= deltaZ;
+        smokeSystem.shiftOrigin(deltaX, deltaZ);
+      };
+
+      const emitTelemetryNow = (fps?: number) => {
         const v = vehicleStateRef.current;
-        const nearbySegments = chunkManager.getNearbyRoadSegments(v.x, v.z);
+        const nearbySegments = chunkManager.getNearbyRoadSegments(v.x, v.z, 1);
         const road =
           nearbySegments.length > 0
             ? findNearestRoad(v.x, v.z, nearbySegments)
@@ -331,52 +400,108 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         onTelemetryRef.current({
           road,
           speedKmh: speedToKmh(v.speed),
+          gear: v.gear,
+          drifting: v.drifting,
+          boosting: v.boostTimer > 0,
           x: Math.round(v.x),
           z: Math.round(v.z),
           headingDeg,
           loadedChunks: chunkManager.getLoadedChunkCount(),
+          fps,
+          renderOriginX: Math.round(chunkManager.renderOrigin.x),
+          renderOriginZ: Math.round(chunkManager.renderOrigin.z),
         });
       };
 
       const positionCameraBehindCarImmediate = (v: VehicleState) => {
-        const backDist = 17.5;
-        const camHeight = 7.8;
+        const rx = chunkManager.toRenderX(v.x);
+        const rz = chunkManager.toRenderZ(v.z);
+        const backDist = 15.5;
+        const camHeight = 6.9;
         const sinH = Math.sin(v.heading);
         const cosH = Math.cos(v.heading);
-        camera.position.set(v.x - sinH * backDist, camHeight, v.z - cosH * backDist);
-        _currentLookAt.set(v.x + sinH * 12, 1.8, v.z + cosH * 12);
+        camera.position.set(rx - sinH * backDist, camHeight, rz - cosH * backDist);
+        _currentLookAt.set(rx + sinH * 14, 1.85, rz + cosH * 14);
+        camera.lookAt(_currentLookAt);
+      };
+
+      const positionCameraHoodImmediate = (v: VehicleState) => {
+        const rx = chunkManager.toRenderX(v.x);
+        const rz = chunkManager.toRenderZ(v.z);
+        const sinH = Math.sin(v.heading);
+        const cosH = Math.cos(v.heading);
+        camera.position.set(rx + sinH * 1.15, 1.72, rz + cosH * 1.15);
+        _currentLookAt.set(rx + sinH * 42, 1.55, rz + cosH * 42);
         camera.lookAt(_currentLookAt);
       };
 
       const positionCameraGodView = (v: VehicleState) => {
-        controls.target.set(v.x, 0, v.z);
-        camera.position.set(v.x + 165, 340, v.z + 245);
+        const rx = chunkManager.toRenderX(v.x);
+        const rz = chunkManager.toRenderZ(v.z);
+        controls.target.set(rx, 0, rz);
+        camera.position.set(rx + 165, 340, rz + 245);
         camera.fov = 50;
         camera.updateProjectionMatrix();
         controls.update();
       };
 
-      const snapGroundToVehicle = (x: number, z: number) => {
-        groundMesh.position.set(Math.floor(x / 100) * 100, -0.02, Math.floor(z / 100) * 100);
+      const placeVehicleAtPose = (x: number, z: number, heading: number) => {
+        pendingTeleportRef.current = null;
+        smokeSystem.clear();
+        const originRes = chunkManager.resetRenderOrigin(x, z);
+        if (originRes.shifted) {
+          applyOriginShift(originRes.deltaX, originRes.deltaZ);
+        }
+        const v = createVehicleState(x, z, heading);
+        vehicleStateRef.current = v;
+        smoothedTurnLag = 0;
+        shakeTimer = 0;
+        syncVehicleMesh(v);
+
+        chunkManager.update(v.x, v.z);
+
+        const mode = cameraModeRef.current;
+        if (phaseRef.current === 'playing') {
+          if (mode === 'god') positionCameraGodView(v);
+          else if (mode === 'hood') positionCameraHoodImmediate(v);
+          else positionCameraBehindCarImmediate(v);
+        }
+        emitTelemetryNow();
       };
 
       const placeVehicleAtSpawn = () => {
         const spawn = getActiveSpawn();
         if (!spawn) return;
-        const v = createVehicleState(spawn.x, spawn.z, spawn.heading);
+        placeVehicleAtPose(spawn.x, spawn.z, spawn.heading);
+      };
+
+      const teleportToWorld = (tx: number, tz: number, label: string) => {
+        smokeSystem.clear();
+        const originRes = chunkManager.resetRenderOrigin(tx, tz);
+        if (originRes.shifted) {
+          applyOriginShift(originRes.deltaX, originRes.deltaZ);
+        }
+        const v = createVehicleState(tx, tz, 0);
         vehicleStateRef.current = v;
-        vehicleRig.group.position.set(v.x, 0.145, v.z);
-        vehicleRig.group.rotation.y = v.heading;
-        vehicleRig.updateVisuals(0, 0, false);
-        snapGroundToVehicle(v.x, v.z);
+        smoothedTurnLag = 0;
+        shakeTimer = 0;
+        syncVehicleMesh(v);
+        chunkManager.update(tx, tz);
 
-        // Kick off immediate chunk load around spawn
-        chunkManager.update(v.x, v.z);
+        const now = performance.now();
+        pendingTeleportRef.current = {
+          x: tx,
+          z: tz,
+          label,
+          startedAt: now,
+          deadline: now + 2600,
+        };
 
-        if (cameraModeRef.current === 'god' && phaseRef.current === 'playing') {
-          positionCameraGodView(v);
-        } else if (phaseRef.current === 'playing') {
-          positionCameraBehindCarImmediate(v);
+        const mode = cameraModeRef.current;
+        if (phaseRef.current === 'playing') {
+          if (mode === 'god') positionCameraGodView(v);
+          else if (mode === 'hood') positionCameraHoodImmediate(v);
+          else positionCameraBehindCarImmediate(v);
         }
         emitTelemetryNow();
       };
@@ -395,16 +520,24 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       const applyCameraMode = (mode: CameraMode) => {
         const isPlaying = phaseRef.current === 'playing';
         const fog = scene.fog as THREE.Fog;
+        vehicleRig.group.visible = mode !== 'hood' || !isPlaying;
         if (mode === 'god' && isPlaying) {
           controls.enabled = true;
           fog.near = 580;
           fog.far = 960;
           positionCameraGodView(vehicleStateRef.current);
+        } else if (mode === 'hood' && isPlaying) {
+          controls.enabled = false;
+          fog.near = 420;
+          fog.far = 720;
+          camera.fov = 66;
+          camera.updateProjectionMatrix();
+          positionCameraHoodImmediate(vehicleStateRef.current);
         } else {
           controls.enabled = false;
           fog.near = 420;
           fog.far = 720;
-          camera.fov = 54;
+          camera.fov = 60;
           camera.updateProjectionMatrix();
           if (isPlaying) {
             positionCameraBehindCarImmediate(vehicleStateRef.current);
@@ -424,6 +557,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             positionCameraGodView(vehicleStateRef.current);
           }
         },
+        teleportToWorld,
       };
 
       if (streamedCityRef.current) {
@@ -436,7 +570,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         renderer.compile(scene, camera);
       }
 
-      // Keyboard input tracking on window (cleared on blur/visibilitychange)
+      // Keyboard input tracking (including hold C for rear look-back!)
       const keysDown = new Set<string>();
       const handleKeyDown = (e: KeyboardEvent) => {
         if (isEditableElement(e.target)) return;
@@ -450,9 +584,10 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
           code === 'ArrowDown' ||
           code === 'ArrowLeft' ||
           code === 'ArrowRight' ||
-          code === 'Space'
+          code === 'Space' ||
+          code === 'KeyC'
         ) {
-          if (phaseRef.current === 'playing') {
+          if (phaseRef.current === 'playing' && code !== 'KeyC') {
             e.preventDefault();
           }
           keysDown.add(code);
@@ -479,7 +614,6 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       window.addEventListener('blur', clearKeys);
       document.addEventListener('visibilitychange', handleVisibilityChange);
 
-      // Resize observer for exact responsive bounds
       const resizeObserver = new ResizeObserver(() => {
         const w = container.clientWidth || window.innerWidth;
         const h = container.clientHeight || window.innerHeight;
@@ -489,13 +623,15 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       });
       resizeObserver.observe(container);
 
-      // Animation Loop with Software-WebGL afterDraw pacing
       let disposed = false;
       let frameId = 0;
       let lastTime = performance.now();
       let titleAngle = 0.65;
       let lastTelemetryPush = 0;
       let prevTelemetryKey = '';
+      let fpsFrames = 0;
+      let fpsLastSample = performance.now();
+      let currentFps = 60;
 
       const afterDraw = (cb: () => void) => {
         if (disposed) return;
@@ -529,24 +665,64 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         lastTime = now;
         const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+        // Smooth FPS counter
+        fpsFrames++;
+        if (now - fpsLastSample >= 600) {
+          currentFps = Math.max(1, Math.round((fpsFrames * 1000) / (now - fpsLastSample)));
+          fpsFrames = 0;
+          fpsLastSample = now;
+        }
+
         const activePhase = phaseRef.current;
         const activeCam = cameraModeRef.current;
+        const lookBack = activePhase === 'playing' && keysDown.has('KeyC');
 
-        // Stream chunks every frame around current car (or camera target when in title flyover)
-        // Builds at most 1 chunk per frame to guarantee smooth 60 FPS driving
-        chunkManager.update(vehicleStateRef.current.x, vehicleStateRef.current.z);
+        // 1) Update ChunkManager + Floating Origin check (> 2000m)
+        const cmResult = chunkManager.update(vehicleStateRef.current.x, vehicleStateRef.current.z);
+        if (cmResult.shifted) {
+          applyOriginShift(cmResult.deltaX, cmResult.deltaZ);
+        }
+
+        // 2) Pending Teleport auto-snap onto nearest main road once chunks arrive
+        const tp = pendingTeleportRef.current;
+        if (tp) {
+          const pending = chunkManager.hasPendingCenterLoads(tp.x, tp.z, 1);
+          const timedOut = now >= tp.deadline;
+          const elapsed = now - tp.startedAt;
+          if ((!pending && elapsed > 60) || timedOut) {
+            const segs = chunkManager.getNearbyRoadSegments(tp.x, tp.z, 1);
+            const snapPose = findNearestMainRoadSpawnAt(tp.x, tp.z, segs);
+            pendingTeleportRef.current = null;
+            if (snapPose) {
+              const snapped = createVehicleState(snapPose.x, snapPose.z, snapPose.heading);
+              vehicleStateRef.current = snapped;
+              syncVehicleMesh(snapped);
+              if (activePhase === 'playing') {
+                if (activeCam === 'god') positionCameraGodView(snapped);
+                else if (activeCam === 'hood') positionCameraHoodImmediate(snapped);
+                else positionCameraBehindCarImmediate(snapped);
+              }
+              emitTelemetryNow(currentFps);
+              onTeleportSettledRef.current?.(tp.label, snapPose.roadName, true);
+            } else {
+              onTeleportSettledRef.current?.(tp.label, '', false);
+            }
+          }
+        }
 
         if (activePhase === 'title') {
           controls.enabled = false;
+          vehicleRig.group.visible = true;
           titleAngle += dt * 0.14;
           const radius = 265;
-          const v = vehicleStateRef.current;
+          const rx = chunkManager.toRenderX(vehicleStateRef.current.x);
+          const rz = chunkManager.toRenderZ(vehicleStateRef.current.z);
           camera.position.set(
-            v.x + Math.cos(titleAngle) * radius,
+            rx + Math.cos(titleAngle) * radius,
             165,
-            v.z + Math.sin(titleAngle) * radius,
+            rz + Math.sin(titleAngle) * radius,
           );
-          _desiredLookAt.set(v.x, 12, v.z);
+          _desiredLookAt.set(rx, 12, rz);
           camera.lookAt(_desiredLookAt);
         } else if (activePhase === 'playing') {
           const tIn = touchInputRef.current;
@@ -558,56 +734,147 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             brake: keysDown.has('Space') || tIn.brake,
           };
 
-          // Unbounded driving for full-city IndexedDB chunk streaming; soft 640m clamp for small API presets
           const boundaryRadius = streamedCityRef.current ? Infinity : 640;
-          const nextState = stepVehicle(vehicleStateRef.current, input, dt, boundaryRadius);
+          let nextState = stepVehicle(vehicleStateRef.current, input, dt, boundaryRadius);
+
+          // 3) Lightweight chunk-local building collision (strictly within 30m!)
+          const nearbyBuildings = chunkManager.getNearbyBuildingColliders(
+            nextState.x,
+            nextState.z,
+            30,
+          );
+          if (nearbyBuildings.length > 0) {
+            const col = resolveBuildingCollisions(
+              nextState.x,
+              nextState.z,
+              nextState.vx,
+              nextState.vz,
+              nearbyBuildings,
+            );
+            if (col.collided) {
+              const sinH = Math.sin(nextState.heading);
+              const cosH = Math.cos(nextState.heading);
+              const newFwd = col.vx * sinH + col.vz * cosH;
+              const newLat = col.vx * cosH - col.vz * sinH;
+              nextState = {
+                ...nextState,
+                x: col.x,
+                z: col.z,
+                vx: col.vx,
+                vz: col.vz,
+                speed: newFwd,
+                lateralSpeed: newLat,
+                driftCharge: 0,
+              };
+              if (col.impactStrength > 0.08) {
+                shakeTimer = 0.24;
+                shakeIntensity = Math.max(shakeIntensity, col.impactStrength * 0.55);
+              }
+            }
+          }
+
           vehicleStateRef.current = nextState;
 
-          vehicleRig.group.position.set(nextState.x, 0.145, nextState.z);
-          vehicleRig.group.rotation.y = nextState.heading;
-          vehicleRig.updateVisuals(nextState.steerAngle, nextState.wheelSpin, nextState.braking);
-          snapGroundToVehicle(nextState.x, nextState.z);
+          const rx = chunkManager.toRenderX(nextState.x);
+          const rz = chunkManager.toRenderZ(nextState.z);
+          syncVehicleMesh(nextState);
 
-          // Keep directional shadow frustum centered around the test car for crisp vehicle shadow
+          // Hide vehicle roof in hood first-person view so view stays completely unobstructed
+          vehicleRig.group.visible = activeCam !== 'hood' || lookBack;
+
+          // Tire smoke emission during drift or hard braking at speed
+          const emitSmoke =
+            nextState.drifting || (nextState.braking && Math.abs(nextState.speed) > 9);
+          smokeSystem.update(dt, emitSmoke, rx, rz, nextState.heading, nextState.vx, nextState.vz);
+
+          // Keep directional shadow frustum centered around the test car in render space
           if (!isSoftwareGl) {
-            sunLight.position.set(nextState.x + 220, 340, nextState.z + 160);
-            sunLight.target.position.set(nextState.x, 0, nextState.z);
+            sunLight.position.set(rx + 220, 340, rz + 160);
+            sunLight.target.position.set(rx, 0, rz);
           }
 
           sound.updateEngine(nextState.speed, true);
 
-          if (activeCam === 'chase') {
-            controls.enabled = false;
-            const sinH = Math.sin(nextState.heading);
-            const cosH = Math.cos(nextState.heading);
-            const speedRatio = Math.min(1, Math.abs(nextState.speed) / 32);
-            const backDist = 17 + speedRatio * 3.5;
-            const camHeight = 7.6 + speedRatio * 1.1;
+          // Subtle camera shake decay
+          let shakeX = 0;
+          let shakeY = 0;
+          if (shakeTimer > 0) {
+            shakeTimer = Math.max(0, shakeTimer - dt);
+            const fade = shakeTimer / 0.24;
+            shakeX = (Math.random() - 0.5) * shakeIntensity * fade;
+            shakeY = (Math.random() - 0.5) * shakeIntensity * fade;
+          }
 
+          const sinH = Math.sin(nextState.heading);
+          const cosH = Math.cos(nextState.heading);
+          const rightX = cosH;
+          const rightZ = -sinH;
+          const speedRatio = Math.min(1, Math.abs(nextState.speed) / 44.5);
+
+          if (lookBack) {
+            // Hold C: Rear-view look-back camera facing behind the vehicle
+            controls.enabled = false;
+            const frontDist = 11.5;
+            camera.position.set(
+              rx + sinH * frontDist + shakeX,
+              5.0 + shakeY,
+              rz + cosH * frontDist,
+            );
+            _currentLookAt.set(rx - sinH * 28, 1.4, rz - cosH * 28);
+            camera.lookAt(_currentLookAt);
+            const targetFov = 62 + speedRatio * 8;
+            if (Math.abs(camera.fov - targetFov) > 0.1) {
+              camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-8 * dt));
+              camera.updateProjectionMatrix();
+            }
+          } else if (activeCam === 'hood') {
+            // First-person hood / cockpit view hugging the road surface
+            controls.enabled = false;
+            camera.position.set(
+              rx + sinH * 1.15 + shakeX * 0.45,
+              1.68 + nextState.pitch * 1.2 + shakeY * 0.45,
+              rz + cosH * 1.15,
+            );
+            _currentLookAt.set(rx + sinH * 46, 1.55 - nextState.pitch * 4, rz + cosH * 46);
+            camera.lookAt(_currentLookAt);
+            const targetFov = 66 + speedRatio * 12;
+            if (Math.abs(camera.fov - targetFov) > 0.1) {
+              camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-7 * dt));
+              camera.updateProjectionMatrix();
+            }
+          } else if (activeCam === 'chase') {
+            // Third-person Taipei Rush damped spring chase camera with turn swing & dynamic FOV 60°→74°
+            controls.enabled = false;
+            const targetLag = Math.max(-2.6, Math.min(2.6, nextState.yawRate * 0.95));
+            smoothedTurnLag += (targetLag - smoothedTurnLag) * (1 - Math.exp(-6.5 * dt));
+
+            const boostPull = nextState.boostTimer > 0 ? 1.6 : 0;
+            const backDist = 14.5 + speedRatio * 4.5 + boostPull;
+            const camHeight = 6.6 + speedRatio * 1.1;
+
+            _camLagOffset.set(rightX * smoothedTurnLag, 0, rightZ * smoothedTurnLag);
             _desiredCamPos.set(
-              nextState.x - sinH * backDist,
+              rx - sinH * backDist + _camLagOffset.x,
               camHeight,
-              nextState.z - cosH * backDist,
+              rz - cosH * backDist + _camLagOffset.z,
             );
-            _desiredLookAt.set(
-              nextState.x + sinH * 13,
-              1.8,
-              nextState.z + cosH * 13,
-            );
+            _desiredLookAt.set(rx + sinH * 15, 1.9, rz + cosH * 15);
 
             if (cameraSnapPendingRef.current) {
               camera.position.copy(_desiredCamPos);
               _currentLookAt.copy(_desiredLookAt);
               cameraSnapPendingRef.current = false;
             } else {
-              const posAlpha = 1 - Math.exp(-7.5 * dt);
-              const lookAlpha = 1 - Math.exp(-11 * dt);
+              const posAlpha = 1 - Math.exp(-8.0 * dt);
+              const lookAlpha = 1 - Math.exp(-12.0 * dt);
               camera.position.lerp(_desiredCamPos, posAlpha);
               _currentLookAt.lerp(_desiredLookAt, lookAlpha);
             }
+            camera.position.x += shakeX;
+            camera.position.y += shakeY;
             camera.lookAt(_currentLookAt);
 
-            const targetFov = 54 + speedRatio * 6;
+            const targetFov = 60 + speedRatio * 14 + (nextState.boostTimer > 0 ? 4 : 0);
             if (Math.abs(camera.fov - targetFov) > 0.08) {
               camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6 * dt));
               camera.updateProjectionMatrix();
@@ -617,27 +884,39 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             controls.update();
           }
 
-          // Throttled HUD telemetry update (~8Hz max) using O(1) 3x3 chunk neighborhood road lookup
+          // Throttled HUD telemetry update (~8Hz max)
           if (now - lastTelemetryPush >= 125) {
             lastTelemetryPush = now;
-            const nearbySegments = chunkManager.getNearbyRoadSegments(nextState.x, nextState.z);
+            const nearbySegments = chunkManager.getNearbyRoadSegments(nextState.x, nextState.z, 1);
             const road =
               nearbySegments.length > 0
                 ? findNearestRoad(nextState.x, nextState.z, nearbySegments)
                 : { name: '區塊載入中...', tier: 'service' as const, tierLabelZh: '未知', distance: 0 };
             const speedKmh = speedToKmh(nextState.speed);
-            const rx = Math.round(nextState.x);
-            const rz = Math.round(nextState.z);
+            const wx = Math.round(nextState.x);
+            const wz = Math.round(nextState.z);
             const loadedChunks = chunkManager.getLoadedChunkCount();
             const headingDeg = ((Math.round((nextState.heading * 180) / Math.PI) % 360) + 360) % 360;
-            const key = `${road.name}|${road.distance}|${speedKmh}|${rx}|${rz}|${loadedChunks}`;
+            const key = `${road.name}|${road.distance}|${speedKmh}|${nextState.gear}|${nextState.drifting}|${wx}|${wz}|${loadedChunks}|${currentFps}`;
             if (key !== prevTelemetryKey) {
               prevTelemetryKey = key;
-              onTelemetryRef.current({ road, speedKmh, x: rx, z: rz, headingDeg, loadedChunks });
+              onTelemetryRef.current({
+                road,
+                speedKmh,
+                gear: nextState.gear,
+                drifting: nextState.drifting,
+                boosting: nextState.boostTimer > 0,
+                x: wx,
+                z: wz,
+                headingDeg,
+                loadedChunks,
+                fps: currentFps,
+                renderOriginX: Math.round(chunkManager.renderOrigin.x),
+                renderOriginZ: Math.round(chunkManager.renderOrigin.z),
+              });
             }
           }
         } else {
-          // Paused
           controls.enabled = false;
         }
 
@@ -669,6 +948,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
 
         controls.dispose();
+        smokeSystem.dispose();
         sound.dispose();
         vehicleRig.dispose();
         chunkManager.dispose();

@@ -131,7 +131,22 @@ export interface ParsedCityData {
   };
 }
 
-export type CameraMode = 'chase' | 'god';
+export interface GeoBounds {
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+}
+
+export interface TeleportHub {
+  id: string;
+  name: string;
+  subtitle: string;
+  lat: number;
+  lon: number;
+}
+
+export type CameraMode = 'chase' | 'hood' | 'god';
 export type GamePhase = 'title' | 'playing' | 'paused';
 export type DataSourceKind = 'live' | 'cache' | 'imported' | 'offline-sample';
 

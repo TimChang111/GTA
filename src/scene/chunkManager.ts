@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getChunkRecord } from '../core/chunkDb';
 import {
+  CHUNK_SIZE,
   LOAD_RADIUS,
   UNLOAD_RADIUS,
   extractRoadSegmentsFromChunk,
@@ -11,6 +12,7 @@ import {
   parseChunkKey,
   worldToChunkCoord,
 } from '../core/chunker';
+import { buildCollidersFromBuildings, type BuildingCollider } from '../core/collision';
 import type { RoadSegment } from '../core/types';
 import {
   buildChunkMeshGroup,
@@ -23,20 +25,36 @@ type ChunkSource =
   | { kind: 'idb'; cityId: string }
   | { kind: 'memory'; chunks: Map<string, ChunkData> };
 
+export interface RenderOriginState {
+  x: number;
+  z: number;
+}
+
+export interface ChunkUpdateResult {
+  shifted: boolean;
+  deltaX: number; // amount subtracted from old render coords to get new render coords
+  deltaZ: number;
+  renderOrigin: RenderOriginState;
+}
+
+export const FLOATING_ORIGIN_THRESHOLD_M = 2000;
+
 /**
- * Dynamic 3D Chunk Streaming Manager:
- * - LOAD_RADIUS = 2 (5x5 = ~2km x 2km visible around the vehicle)
- * - UNLOAD_RADIUS = 3 (hysteresis band to prevent boundary thrashing)
- * - Fetches asynchronously from IndexedDB, sorted nearest-first
- * - Builds at most 1 chunk mesh per frame to keep driving silky smooth at 60 FPS
- * - Disposes removed chunk geometries immediately and deletes Map references
+ * Dynamic 3D Chunk Streaming Manager with Floating Origin:
+ * - Logical coordinates (carX, carZ, roadSegments, buildingColliders) stay double-precision world (x, z)
+ * - Every chunk mesh is built in double-precision local space relative to its chunkCenterX/Z
+ * - group.position is positioned at (chunkCenter - renderOrigin)
+ * - Whenever vehicle drifts > 2000m from renderOrigin (or teleports), rebases renderOrigin to current chunk center
+ *   with zero IndexedDB reads/writes and zero far-from-origin Float32 jitter!
  */
 export class ChunkManager {
   readonly loadedChunks = new Map<string, THREE.Group>();
+  renderOrigin: RenderOriginState = { x: 0, z: 0 };
 
   private readonly parentGroup: THREE.Group;
   private readonly builtDisposers = new Map<string, () => void>();
   private readonly chunkRoadSegments = new Map<string, RoadSegment[]>();
+  private readonly chunkBuildingColliders = new Map<string, BuildingCollider[]>();
   private readonly emptyKeys = new Set<string>();
   private readonly inFlightFetches = new Set<string>();
   private readonly readyToBuildQueue: ChunkData[] = [];
@@ -71,18 +89,76 @@ export class ChunkManager {
     this.loadedChunks.clear();
     this.builtDisposers.clear();
     this.chunkRoadSegments.clear();
+    this.chunkBuildingColliders.clear();
     this.emptyKeys.clear();
     this.inFlightFetches.clear();
     this.readyToBuildQueue.length = 0;
   }
 
   /**
-   * Call once per animation frame with the vehicle's current world (x, z).
-   * Unloads chunks beyond UNLOAD_RADIUS, queues missing chunks within LOAD_RADIUS
-   * nearest-first, and builds at most 1 chunk geometry per frame.
+   * Explicitly rebases renderOrigin to the center of the chunk containing (worldX, worldZ)
+   * and updates all loaded chunk group positions immediately.
    */
-  update(carX: number, carZ: number): void {
-    if (!this.source) return;
+  resetRenderOrigin(worldX: number, worldZ: number): ChunkUpdateResult {
+    const coord = worldToChunkCoord(worldX, worldZ);
+    const nextX = (coord.cx + 0.5) * CHUNK_SIZE;
+    const nextZ = (coord.cz + 0.5) * CHUNK_SIZE;
+    const deltaX = nextX - this.renderOrigin.x;
+    const deltaZ = nextZ - this.renderOrigin.z;
+    this.renderOrigin = { x: nextX, z: nextZ };
+    this.repositionLoadedChunks();
+    return {
+      shifted: deltaX !== 0 || deltaZ !== 0,
+      deltaX,
+      deltaZ,
+      renderOrigin: this.renderOrigin,
+    };
+  }
+
+  private repositionLoadedChunks(): void {
+    for (const group of this.loadedChunks.values()) {
+      const cx = (group.userData.chunkCenterX as number) ?? 0;
+      const cz = (group.userData.chunkCenterZ as number) ?? 0;
+      group.position.set(cx - this.renderOrigin.x, 0, cz - this.renderOrigin.z);
+    }
+  }
+
+  /**
+   * Converts double-precision world (wx, wz) into small floating-origin render space.
+   */
+  toRenderX(worldX: number): number {
+    return worldX - this.renderOrigin.x;
+  }
+
+  toRenderZ(worldZ: number): number {
+    return worldZ - this.renderOrigin.z;
+  }
+
+  /**
+   * Call once per animation frame with double-precision world (carX, carZ).
+   * - Checks floating origin threshold (> 2000m) and rebases smoothly if exceeded
+   * - Unloads chunks beyond UNLOAD_RADIUS
+   * - Queues missing chunks within LOAD_RADIUS nearest-first
+   * - Builds at most 1 chunk geometry per frame
+   */
+  update(carX: number, carZ: number): ChunkUpdateResult {
+    let shifted = false;
+    let deltaX = 0;
+    let deltaZ = 0;
+
+    if (
+      Math.hypot(carX - this.renderOrigin.x, carZ - this.renderOrigin.z) >
+      FLOATING_ORIGIN_THRESHOLD_M
+    ) {
+      const res = this.resetRenderOrigin(carX, carZ);
+      shifted = res.shifted;
+      deltaX = res.deltaX;
+      deltaZ = res.deltaZ;
+    }
+
+    if (!this.source) {
+      return { shifted, deltaX, deltaZ, renderOrigin: this.renderOrigin };
+    }
 
     const center = worldToChunkCoord(carX, carZ);
 
@@ -96,10 +172,11 @@ export class ChunkManager {
         this.builtDisposers.delete(key);
         this.loadedChunks.delete(key);
         this.chunkRoadSegments.delete(key);
+        this.chunkBuildingColliders.delete(key);
       }
     }
 
-    // Also prune stale emptyKeys / readyQueue entries far from player
+    // Prune stale emptyKeys / readyQueue entries far from player
     for (const key of this.emptyKeys) {
       const coord = parseChunkKey(key);
       if (Math.max(Math.abs(coord.cx - center.cx), Math.abs(coord.cz - center.cz)) > UNLOAD_RADIUS) {
@@ -166,26 +243,81 @@ export class ChunkManager {
       const nextChunk = this.readyToBuildQueue.shift()!;
       if (!this.loadedChunks.has(nextChunk.key)) {
         const built: BuiltChunkGroup = buildChunkMeshGroup(nextChunk, this.materials);
+        const cx = (built.group.userData.chunkCenterX as number) ?? 0;
+        const cz = (built.group.userData.chunkCenterZ as number) ?? 0;
+        built.group.position.set(cx - this.renderOrigin.x, 0, cz - this.renderOrigin.z);
         this.parentGroup.add(built.group);
         this.loadedChunks.set(nextChunk.key, built.group);
         this.builtDisposers.set(nextChunk.key, built.dispose);
         this.chunkRoadSegments.set(nextChunk.key, extractRoadSegmentsFromChunk(nextChunk));
+        this.chunkBuildingColliders.set(
+          nextChunk.key,
+          buildCollidersFromBuildings(nextChunk.buildings),
+        );
       }
     }
+
+    return { shifted, deltaX, deltaZ, renderOrigin: this.renderOrigin };
   }
 
   /**
-   * O(1) road-segment lookup restricted to the vehicle's current chunk and 8 adjacent chunks.
+   * Returns true once the given chunk and immediate neighbor fetches have settled
+   * (either built into loadedChunks or marked empty).
    */
-  getNearbyRoadSegments(x: number, z: number): RoadSegment[] {
+  hasPendingCenterLoads(x: number, z: number, radius = 1): boolean {
+    const center = worldToChunkCoord(x, z);
+    for (let dz = -radius; dz <= radius; dz++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const key = `${center.cx + dx},${center.cz + dz}`;
+        if (this.inFlightFetches.has(key)) return true;
+        if (this.readyToBuildQueue.some((item) => item.key === key)) return true;
+        if (!this.loadedChunks.has(key) && !this.emptyKeys.has(key)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * O(1) road-segment lookup restricted to the vehicle's current chunk and adjacent chunks.
+   */
+  getNearbyRoadSegments(x: number, z: number, radius = 1): RoadSegment[] {
     const center = worldToChunkCoord(x, z);
     const out: RoadSegment[] = [];
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -radius; dz <= radius; dz++) {
+      for (let dx = -radius; dx <= radius; dx++) {
         const key = `${center.cx + dx},${center.cz + dz}`;
         const segs = this.chunkRoadSegments.get(key);
         if (segs && segs.length > 0) {
           out.push(...segs);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Lightweight building collider lookup strictly limited to buildings within `rangeM` (default 30m)
+   * across at most the vehicle's current chunk and adjacent neighbor chunks.
+   */
+  getNearbyBuildingColliders(x: number, z: number, rangeM = 30): BuildingCollider[] {
+    const center = worldToChunkCoord(x, z);
+    const out: BuildingCollider[] = [];
+    const minQx = x - rangeM;
+    const maxQx = x + rangeM;
+    const minQz = z - rangeM;
+    const maxQz = z + rangeM;
+
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const key = `${center.cx + dx},${center.cz + dz}`;
+        const list = this.chunkBuildingColliders.get(key);
+        if (!list || list.length === 0) continue;
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          if (c.maxX < minQx || c.minX > maxQx || c.maxZ < minQz || c.minZ > maxQz) {
+            continue;
+          }
+          out.push(c);
         }
       }
     }

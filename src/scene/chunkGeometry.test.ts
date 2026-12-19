@@ -84,13 +84,65 @@ test('chunkGeometry builds single Float32Array meshes with 6-sided hex road join
     }
   }
 
-  // Building height spans [0, 36] with exact anti-mirrored z in [15, 35]
+  // Floating origin: chunk 0,0 center is (200, 200)
+  assert.equal(built.group.userData.chunkCenterX, 200);
+  assert.equal(built.group.userData.chunkCenterZ, 200);
+
+  // Building height spans [0, 36] with exact anti-mirrored local z in [15-200, 35-200] = [-185, -165]
   buildings.geometry.computeBoundingBox();
   const bb = buildings.geometry.boundingBox!;
   assert.ok(Math.abs(bb.min.y - 0) < 1e-4);
   assert.ok(Math.abs(bb.max.y - 36) < 1e-4);
-  assert.ok(Math.abs(bb.min.z - 15) < 1e-4);
-  assert.ok(Math.abs(bb.max.z - 35) < 1e-4);
+  assert.ok(Math.abs(bb.min.z - (15 - 200)) < 1e-4);
+  assert.ok(Math.abs(bb.max.z - (35 - 200)) < 1e-4);
+
+  built.dispose();
+  materials.dispose();
+});
+
+test('chunkGeometry keeps Float32Array vertices near zero even for chunks 800km from world origin', () => {
+  const materials = createSharedChunkMaterials();
+  const cx = 2000;
+  const cz = -1500;
+  const baseX = (cx + 0.5) * 400; // 800,200m
+  const baseZ = (cz + 0.5) * 400; // -599,800m
+
+  const built = buildChunkMeshGroup(
+    {
+      key: `${cx},${cz}`,
+      cx,
+      cz,
+      roads: [
+        {
+          id: 99,
+          name: '遠方高架',
+          highway: 'motorway',
+          tier: 'motorway',
+          width: 18,
+          y: 0.14, // older cached value; renderer should upgrade to ROAD_TIER_STYLES.motorway.y (0.215)
+          oneway: false,
+          points: [
+            { x: baseX - 20, z: baseZ },
+            { x: baseX + 20, z: baseZ },
+          ],
+        },
+      ],
+      buildings: [],
+      waters: [],
+    },
+    materials,
+  );
+
+  assert.equal(built.group.userData.chunkCenterX, baseX);
+  assert.equal(built.group.userData.chunkCenterZ, baseZ);
+
+  const roads = built.group.getObjectByName(`chunk-roads-${cx},${cz}`) as THREE.Mesh;
+  const pos = roads.geometry.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    assert.ok(Math.abs(pos.getX(i)) < 100, `Expected local X near 0, got ${pos.getX(i)}`);
+    assert.ok(Math.abs(pos.getZ(i)) < 100, `Expected local Z near 0, got ${pos.getZ(i)}`);
+    assert.ok(Math.abs(pos.getY(i) - 0.215) < 1e-4, `Expected upgraded motorway y=0.215, got ${pos.getY(i)}`);
+  }
 
   built.dispose();
   materials.dispose();
