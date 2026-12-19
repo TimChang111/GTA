@@ -2,6 +2,8 @@ import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { sliceParsedCityIntoChunks } from '../core/chunker';
+import type { CachedCityMeta } from '../core/chunkTypes';
 import { findNearestRoad } from '../core/geo';
 import type { CameraMode, GamePhase, NearestRoadInfo, ParsedCityData } from '../core/types';
 import {
@@ -11,7 +13,7 @@ import {
   type VehicleInput,
   type VehicleState,
 } from '../core/vehicle';
-import { buildCityMeshes, type BuiltCityScene } from './cityGeometry';
+import { ChunkManager } from './chunkManager';
 import { SoundEngine } from './soundEngine';
 import { createTestVehicle } from './testVehicle';
 
@@ -21,6 +23,7 @@ export interface DrivingTelemetry {
   x: number;
   z: number;
   headingDeg: number;
+  loadedChunks?: number;
 }
 
 export interface CityViewportHandle {
@@ -31,6 +34,7 @@ export interface CityViewportHandle {
 
 interface CityViewportProps {
   cityData: ParsedCityData | null;
+  streamedCity: CachedCityMeta | null;
   cameraMode: CameraMode;
   phase: GamePhase;
   muted: boolean;
@@ -96,7 +100,8 @@ function createArchitecturalGroundTexture(maxAnisotropy: number): THREE.CanvasTe
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(36, 36);
+  // Exact 100m tile period on the 4800m x 4800m ground plane for seamless infinite snapping
+  tex.repeat.set(48, 48);
   tex.anisotropy = Math.min(8, maxAnisotropy);
   return tex;
 }
@@ -109,13 +114,14 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
   function CityViewport(
-    { cityData, cameraMode, phase, muted, touchInputRef, onTelemetry, onWebGlError },
+    { cityData, streamedCity, cameraMode, phase, muted, touchInputRef, onTelemetry, onWebGlError },
     ref,
   ) {
     const mountRef = useRef<HTMLDivElement | null>(null);
 
     // Keep latest React props in refs so WebGL effect mounts once and never resets
     const cityDataRef = useRef<ParsedCityData | null>(cityData);
+    const streamedCityRef = useRef<CachedCityMeta | null>(streamedCity);
     const cameraModeRef = useRef<CameraMode>(cameraMode);
     const phaseRef = useRef<GamePhase>(phase);
     const onTelemetryRef = useRef(onTelemetry);
@@ -125,7 +131,8 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
     const vehicleStateRef = useRef<VehicleState>(createVehicleState(0, 0, 0));
     const cameraSnapPendingRef = useRef<boolean>(true);
     const sceneApiRef = useRef<{
-      swapCity: (data: ParsedCityData) => void;
+      swapMemoryCity: (data: ParsedCityData) => void;
+      swapStreamedCity: (meta: CachedCityMeta) => void;
       applyCameraMode: (mode: CameraMode) => void;
       respawnCar: () => void;
       focusCarInGodView: () => void;
@@ -156,9 +163,16 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
     }, [cameraMode]);
 
     useEffect(() => {
+      streamedCityRef.current = streamedCity;
+      if (streamedCity) {
+        sceneApiRef.current?.swapStreamedCity(streamedCity);
+      }
+    }, [streamedCity]);
+
+    useEffect(() => {
       cityDataRef.current = cityData;
-      if (cityData) {
-        sceneApiRef.current?.swapCity(cityData);
+      if (!streamedCityRef.current && cityData) {
+        sceneApiRef.current?.swapMemoryCity(cityData);
       }
     }, [cityData]);
 
@@ -215,10 +229,10 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
-      // Scene + Fog + Studio PBR Environment
+      // Scene + Fog calibrated slightly inside LOAD_RADIUS=2 (~800m–1000m) to mask chunk edges seamlessly
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(SKY_FOG_COLOR);
-      scene.fog = new THREE.Fog(SKY_FOG_COLOR, 480, 1450);
+      scene.fog = new THREE.Fog(SKY_FOG_COLOR, 420, 720);
 
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
       const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
@@ -268,9 +282,9 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       rimLight.position.set(-200, 160, -180);
       scene.add(rimLight);
 
-      // Extended architectural base tabletop with subtle procedural coordinate grid
+      // Extended architectural base tabletop with seamless 100m infinite snapping
       const groundTex = createArchitecturalGroundTexture(renderer.capabilities.getMaxAnisotropy());
-      const groundGeo = new THREE.PlaneGeometry(4600, 4600, 1, 1);
+      const groundGeo = new THREE.PlaneGeometry(4800, 4800, 1, 1);
       groundGeo.rotateX(-Math.PI / 2);
       const groundMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
@@ -293,15 +307,26 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       sound.setMuted(muted);
       soundRef.current = sound;
 
-      // Active City Mesh Container
-      let builtCity: BuiltCityScene | null = null;
+      // Dynamic 400m Chunk Streaming Manager (LOAD_RADIUS=2, UNLOAD_RADIUS=3)
+      const chunkManager = new ChunkManager(scene);
+
+      const getActiveSpawn = () => {
+        if (streamedCityRef.current) return streamedCityRef.current.spawn;
+        return cityDataRef.current?.spawn ?? null;
+      };
 
       const emitTelemetryNow = () => {
         const v = vehicleStateRef.current;
-        const data = cityDataRef.current;
-        const road = data
-          ? findNearestRoad(v.x, v.z, data.roadSegments)
-          : { name: '載入路網中...', tier: 'primary' as const, tierLabelZh: '主幹道', distance: 0 };
+        const nearbySegments = chunkManager.getNearbyRoadSegments(v.x, v.z);
+        const road =
+          nearbySegments.length > 0
+            ? findNearestRoad(v.x, v.z, nearbySegments)
+            : {
+                name: getActiveSpawn()?.roadName ?? '載入路網中...',
+                tier: 'primary' as const,
+                tierLabelZh: getActiveSpawn()?.tierLabelZh ?? '主幹道',
+                distance: 0,
+              };
         const headingDeg = ((Math.round((v.heading * 180) / Math.PI) % 360) + 360) % 360;
         onTelemetryRef.current({
           road,
@@ -309,6 +334,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
           x: Math.round(v.x),
           z: Math.round(v.z),
           headingDeg,
+          loadedChunks: chunkManager.getLoadedChunkCount(),
         });
       };
 
@@ -330,13 +356,22 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         controls.update();
       };
 
-      const placeVehicleAtSpawn = (data: ParsedCityData) => {
-        const spawn = data.spawn;
+      const snapGroundToVehicle = (x: number, z: number) => {
+        groundMesh.position.set(Math.floor(x / 100) * 100, -0.02, Math.floor(z / 100) * 100);
+      };
+
+      const placeVehicleAtSpawn = () => {
+        const spawn = getActiveSpawn();
+        if (!spawn) return;
         const v = createVehicleState(spawn.x, spawn.z, spawn.heading);
         vehicleStateRef.current = v;
         vehicleRig.group.position.set(v.x, 0.145, v.z);
         vehicleRig.group.rotation.y = v.heading;
         vehicleRig.updateVisuals(0, 0, false);
+        snapGroundToVehicle(v.x, v.z);
+
+        // Kick off immediate chunk load around spawn
+        chunkManager.update(v.x, v.z);
 
         if (cameraModeRef.current === 'god' && phaseRef.current === 'playing') {
           positionCameraGodView(v);
@@ -346,24 +381,29 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         emitTelemetryNow();
       };
 
-      const swapCity = (data: ParsedCityData) => {
-        if (builtCity) {
-          scene.remove(builtCity.group);
-          builtCity.dispose();
-          builtCity = null;
-        }
-        builtCity = buildCityMeshes(data);
-        scene.add(builtCity.group);
-        placeVehicleAtSpawn(data);
+      const swapMemoryCity = (data: ParsedCityData) => {
+        const chunkMap = sliceParsedCityIntoChunks(data);
+        chunkManager.setMemoryChunks(chunkMap);
+        placeVehicleAtSpawn();
+      };
+
+      const swapStreamedCity = (meta: CachedCityMeta) => {
+        chunkManager.setIndexedDbCity(meta.id);
+        placeVehicleAtSpawn();
       };
 
       const applyCameraMode = (mode: CameraMode) => {
         const isPlaying = phaseRef.current === 'playing';
+        const fog = scene.fog as THREE.Fog;
         if (mode === 'god' && isPlaying) {
           controls.enabled = true;
+          fog.near = 580;
+          fog.far = 960;
           positionCameraGodView(vehicleStateRef.current);
         } else {
           controls.enabled = false;
+          fog.near = 420;
+          fog.far = 720;
           camera.fov = 54;
           camera.updateProjectionMatrix();
           if (isPlaying) {
@@ -373,12 +413,11 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       };
 
       sceneApiRef.current = {
-        swapCity,
+        swapMemoryCity,
+        swapStreamedCity,
         applyCameraMode,
         respawnCar: () => {
-          if (cityDataRef.current) {
-            placeVehicleAtSpawn(cityDataRef.current);
-          }
+          placeVehicleAtSpawn();
         },
         focusCarInGodView: () => {
           if (cameraModeRef.current === 'god') {
@@ -387,8 +426,10 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         },
       };
 
-      if (cityDataRef.current) {
-        swapCity(cityDataRef.current);
+      if (streamedCityRef.current) {
+        swapStreamedCity(streamedCityRef.current);
+      } else if (cityDataRef.current) {
+        swapMemoryCity(cityDataRef.current);
       }
 
       if (!isSoftwareGl) {
@@ -491,6 +532,10 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         const activePhase = phaseRef.current;
         const activeCam = cameraModeRef.current;
 
+        // Stream chunks every frame around current car (or camera target when in title flyover)
+        // Builds at most 1 chunk per frame to guarantee smooth 60 FPS driving
+        chunkManager.update(vehicleStateRef.current.x, vehicleStateRef.current.z);
+
         if (activePhase === 'title') {
           controls.enabled = false;
           titleAngle += dt * 0.14;
@@ -513,14 +558,17 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             brake: keysDown.has('Space') || tIn.brake,
           };
 
-          const nextState = stepVehicle(vehicleStateRef.current, input, dt, 640);
+          // Unbounded driving for full-city IndexedDB chunk streaming; soft 640m clamp for small API presets
+          const boundaryRadius = streamedCityRef.current ? Infinity : 640;
+          const nextState = stepVehicle(vehicleStateRef.current, input, dt, boundaryRadius);
           vehicleStateRef.current = nextState;
 
           vehicleRig.group.position.set(nextState.x, 0.145, nextState.z);
           vehicleRig.group.rotation.y = nextState.heading;
           vehicleRig.updateVisuals(nextState.steerAngle, nextState.wheelSpin, nextState.braking);
+          snapGroundToVehicle(nextState.x, nextState.z);
 
-          // Keep directional shadow frustum centered around the test car for crisp shadows everywhere
+          // Keep directional shadow frustum centered around the test car for crisp vehicle shadow
           if (!isSoftwareGl) {
             sunLight.position.set(nextState.x + 220, 340, nextState.z + 160);
             sunLight.target.position.set(nextState.x, 0, nextState.z);
@@ -569,21 +617,23 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             controls.update();
           }
 
-          // Throttled HUD telemetry update (~8Hz max, only when discrete readout changes)
+          // Throttled HUD telemetry update (~8Hz max) using O(1) 3x3 chunk neighborhood road lookup
           if (now - lastTelemetryPush >= 125) {
             lastTelemetryPush = now;
-            const data = cityDataRef.current;
-            const road = data
-              ? findNearestRoad(nextState.x, nextState.z, data.roadSegments)
-              : { name: '無路網資料', tier: 'service' as const, tierLabelZh: '未知', distance: 0 };
+            const nearbySegments = chunkManager.getNearbyRoadSegments(nextState.x, nextState.z);
+            const road =
+              nearbySegments.length > 0
+                ? findNearestRoad(nextState.x, nextState.z, nearbySegments)
+                : { name: '區塊載入中...', tier: 'service' as const, tierLabelZh: '未知', distance: 0 };
             const speedKmh = speedToKmh(nextState.speed);
             const rx = Math.round(nextState.x);
             const rz = Math.round(nextState.z);
+            const loadedChunks = chunkManager.getLoadedChunkCount();
             const headingDeg = ((Math.round((nextState.heading * 180) / Math.PI) % 360) + 360) % 360;
-            const key = `${road.name}|${road.distance}|${speedKmh}|${rx}|${rz}`;
+            const key = `${road.name}|${road.distance}|${speedKmh}|${rx}|${rz}|${loadedChunks}`;
             if (key !== prevTelemetryKey) {
               prevTelemetryKey = key;
-              onTelemetryRef.current({ road, speedKmh, x: rx, z: rz, headingDeg });
+              onTelemetryRef.current({ road, speedKmh, x: rx, z: rz, headingDeg, loadedChunks });
             }
           }
         } else {
@@ -621,10 +671,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         controls.dispose();
         sound.dispose();
         vehicleRig.dispose();
-        if (builtCity) {
-          scene.remove(builtCity.group);
-          builtCity.dispose();
-        }
+        chunkManager.dispose();
         groundGeo.dispose();
         groundMat.dispose();
         groundTex.dispose();

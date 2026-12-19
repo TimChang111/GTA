@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CityDrawer } from './components/CityDrawer';
+import { ImportProgressModal } from './components/ImportProgressModal';
 import { PauseModal } from './components/PauseModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TopHud } from './components/TopHud';
 import { TouchControls } from './components/TouchControls';
+import { deleteCachedCity, listCachedCities } from './core/chunkDb';
+import type {
+  CachedCityMeta,
+  ImportProgressSnapshot,
+  ImportWorkerMessage,
+  ImportWorkerRequest,
+} from './core/chunkTypes';
 import { CITY_PRESETS } from './core/cities';
-import {
-  clearCityCache,
-  loadCityOverpassData,
-  parseImportedOverpassJson,
-} from './core/overpass';
+import { clearCityCache, loadCityOverpassData } from './core/overpass';
 import type {
   CameraMode,
   CityPreset,
@@ -49,6 +53,8 @@ export default function App() {
     lon: CITY_PRESETS[0].lon,
   });
   const [cityData, setCityData] = useState<ParsedCityData | null>(null);
+  const [streamedCity, setStreamedCity] = useState<CachedCityMeta | null>(null);
+  const [cachedCities, setCachedCities] = useState<CachedCityMeta[]>([]);
   const [dataSource, setDataSource] = useState<DataSourceKind | null>(null);
   const [endpointUsed, setEndpointUsed] = useState<string | undefined>(undefined);
 
@@ -57,6 +63,9 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+
+  const [importProgress, setImportProgress] = useState<ImportProgressSnapshot | null>(null);
+  const [importFileName, setImportFileName] = useState('');
 
   const [telemetry, setTelemetry] = useState<DrivingTelemetry>({
     road: {
@@ -73,6 +82,8 @@ export default function App() {
 
   const viewportRef = useRef<CityViewportHandle | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const importWorkerRef = useRef<Worker | null>(null);
+  const activeImportCityIdRef = useRef<string | null>(null);
   const touchInputRef = useRef<VehicleInput>({
     forward: false,
     backward: false,
@@ -86,6 +97,23 @@ export default function App() {
     document.body.dataset.state = phase;
   }, [phase]);
 
+  const refreshCachedCities = useCallback(async () => {
+    const list = await listCachedCities();
+    setCachedCities(list);
+  }, []);
+
+  useEffect(() => {
+    void refreshCachedCities();
+  }, [refreshCachedCities]);
+
+  // Ensure any running import worker terminates on unmount
+  useEffect(() => {
+    return () => {
+      importWorkerRef.current?.terminate();
+      importWorkerRef.current = null;
+    };
+  }, []);
+
   const loadArea = useCallback(
     async (
       lat: number,
@@ -97,6 +125,7 @@ export default function App() {
       const controller = new AbortController();
       abortRef.current = controller;
 
+      setStreamedCity(null);
       setActiveCity(cityMeta);
       setCurrentOrigin({ lat, lon });
       setLoading(true);
@@ -132,7 +161,7 @@ export default function App() {
       } catch (err) {
         if (controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : '無法載入 OSM 路網資料';
-        setErrorMessage(`${msg}。您可稍後重試，或於側邊欄匯入 Overpass JSON / GeoJSON 離線檔。`);
+        setErrorMessage(`${msg}。您可稍後重試，或直接串流匯入大檔 (.geojsonl / .geojson / .json)。`);
         setDrawerOpen(true);
       } finally {
         if (!controller.signal.aborted) {
@@ -165,6 +194,54 @@ export default function App() {
     [loadArea],
   );
 
+  const handleSelectCachedCity = useCallback((meta: CachedCityMeta) => {
+    abortRef.current?.abort();
+    setLoading(false);
+    setErrorMessage(null);
+    setCityData(null);
+    setStreamedCity(meta);
+    setActiveCity({
+      id: meta.id,
+      name: meta.name,
+      subtitle: meta.subtitle,
+      lat: meta.origin.lat,
+      lon: meta.origin.lon,
+    });
+    setCurrentOrigin(meta.origin);
+    setDataSource('imported');
+    setEndpointUsed(undefined);
+    setNotice(
+      `已從 IndexedDB 載入「${meta.name}」（道路 ${meta.roadCount.toLocaleString()} · 建築 ${meta.buildingCount.toLocaleString()} · 共 ${meta.chunkCount} 個 400m 區塊，隨車動態串流）`,
+    );
+    setTelemetry({
+      road: {
+        name: meta.spawn.roadName,
+        tier: 'primary',
+        tierLabelZh: meta.spawn.tierLabelZh,
+        distance: 0,
+      },
+      speedKmh: 0,
+      x: Math.round(meta.spawn.x),
+      z: Math.round(meta.spawn.z),
+      headingDeg: ((Math.round((meta.spawn.heading * 180) / Math.PI) % 360) + 360) % 360,
+    });
+    setDrawerOpen(false);
+    viewportRef.current?.playUiClick();
+  }, []);
+
+  const handleDeleteCachedCity = useCallback(
+    async (cityId: string) => {
+      await deleteCachedCity(cityId);
+      await refreshCachedCities();
+      if (streamedCity?.id === cityId) {
+        const fallback = CITY_PRESETS[0];
+        void loadArea(fallback.lat, fallback.lon, fallback);
+      }
+      viewportRef.current?.playUiClick();
+    },
+    [loadArea, refreshCachedCities, streamedCity],
+  );
+
   const handleLoadCustomCoords = useCallback(
     (lat: number, lon: number, label: string) => {
       viewportRef.current?.playUiClick();
@@ -186,35 +263,99 @@ export default function App() {
     void loadArea(currentOrigin.lat, currentOrigin.lon, activeCity, { forceRefresh: true });
   }, [activeCity, currentOrigin.lat, currentOrigin.lon, loadArea]);
 
+  const handleCancelImport = useCallback(() => {
+    importWorkerRef.current?.terminate();
+    importWorkerRef.current = null;
+    const abortedId = activeImportCityIdRef.current;
+    activeImportCityIdRef.current = null;
+    if (abortedId) {
+      void deleteCachedCity(abortedId).then(() => refreshCachedCities());
+    }
+    setImportProgress(null);
+    setNotice('已取消匯入並清除未完成的暫存切片。');
+  }, [refreshCachedCities]);
+
+  /**
+   * Streams any size OSM / GeoJSON / GeoJSONSeq file strictly inside a dedicated Web Worker
+   * into 400m x 400m IndexedDB chunks — never reads the entire file into RAM or calls file.text().
+   */
   const handleImportJsonFile = useCallback(
-    async (file: File) => {
+    (file: File) => {
+      importWorkerRef.current?.terminate();
+      abortRef.current?.abort();
+      setLoading(false);
       setErrorMessage(null);
       setNotice(null);
-      try {
-        const text = await file.text();
-        const result = parseImportedOverpassJson(text, currentOrigin.lat, currentOrigin.lon);
-        const cleanName = file.name.replace(/\.(geo)?json$/i, '') || '匯入路網';
-        setActiveCity({
-          id: `imported-${Date.now()}`,
-          name: cleanName,
-          subtitle: '離線匯入 Overpass / GeoJSON',
-          lat: result.cityData.origin.lat,
-          lon: result.cityData.origin.lon,
-        });
-        setCurrentOrigin(result.cityData.origin);
-        setCityData(result.cityData);
-        setDataSource(result.source);
-        setEndpointUsed(undefined);
-        setNotice(result.notice ?? null);
-        setDrawerOpen(false);
-        viewportRef.current?.playUiClick();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '匯入檔案失敗';
+
+      const cityId = `idb-city-${Date.now()}`;
+      const cleanName = file.name.replace(/\.(geojsonl|ndjson|jsonl|geojson|json)$/i, '') || '匯入城市';
+      activeImportCityIdRef.current = cityId;
+      setImportFileName(file.name);
+      setDrawerOpen(false);
+      setImportProgress({
+        phase: 'detecting',
+        bytesRead: 0,
+        totalBytes: file.size || 0,
+        roadCount: 0,
+        buildingCount: 0,
+        waterCount: 0,
+        chunkCount: 0,
+        nodeCount: 0,
+        message: '正在啟動 Web Worker 串流讀取器...',
+      });
+
+      const worker = new Worker(new URL('./workers/cityImportWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      importWorkerRef.current = worker;
+
+      worker.onmessage = (event: MessageEvent<ImportWorkerMessage>) => {
+        const msg = event.data;
+        if (msg.type === 'progress') {
+          setImportProgress(msg.snapshot);
+        } else if (msg.type === 'complete') {
+          worker.terminate();
+          importWorkerRef.current = null;
+          activeImportCityIdRef.current = null;
+          setImportProgress(null);
+          void refreshCachedCities();
+          handleSelectCachedCity(msg.meta);
+          if (msg.meta.warning) {
+            setNotice(
+              `${msg.meta.warning} ｜ 已完成匯入「${msg.meta.name}」（道路 ${msg.meta.roadCount.toLocaleString()} · 建築 ${msg.meta.buildingCount.toLocaleString()} · ${msg.meta.chunkCount} 區）`,
+            );
+          }
+        } else if (msg.type === 'error') {
+          worker.terminate();
+          importWorkerRef.current = null;
+          activeImportCityIdRef.current = null;
+          setImportProgress(null);
+          setErrorMessage(msg.message);
+          setNotice(`匯入失敗：${msg.message}`);
+        }
+      };
+
+      worker.onerror = (err) => {
+        worker.terminate();
+        importWorkerRef.current = null;
+        const abortedId = activeImportCityIdRef.current;
+        activeImportCityIdRef.current = null;
+        if (abortedId) void deleteCachedCity(abortedId);
+        setImportProgress(null);
+        const msg = err.message || 'Web Worker 串流匯入發生錯誤';
         setErrorMessage(msg);
         setNotice(`匯入失敗：${msg}`);
-      }
+      };
+
+      const startReq: ImportWorkerRequest = {
+        type: 'start',
+        cityId,
+        cityName: cleanName,
+        file,
+      };
+      worker.postMessage(startReq);
     },
-    [currentOrigin.lat, currentOrigin.lon],
+    [handleSelectCachedCity, refreshCachedCities],
   );
 
   const handleSetCameraMode = useCallback((mode: CameraMode) => {
@@ -268,8 +409,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [phase, handleStart]);
 
-  const roadCount = cityData?.stats.roadCount ?? 0;
-  const buildingCount = cityData?.stats.buildingCount ?? 0;
+  const roadCount = streamedCity?.roadCount ?? cityData?.stats.roadCount ?? 0;
+  const buildingCount = streamedCity?.buildingCount ?? cityData?.stats.buildingCount ?? 0;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#e6ecf2]">
@@ -277,6 +418,7 @@ export default function App() {
       <CityViewport
         ref={viewportRef}
         cityData={cityData}
+        streamedCity={streamedCity}
         cameraMode={cameraMode}
         phase={phase}
         muted={muted}
@@ -324,7 +466,7 @@ export default function App() {
             muted={muted}
             loading={loading}
             loadingMessage={loadingMessage}
-            notice={notice}
+            notice={importProgress ? null : notice}
             onToggleDrawer={() => {
               viewportRef.current?.playUiClick();
               setDrawerOpen((o) => !o);
@@ -336,6 +478,12 @@ export default function App() {
             onDismissNotice={() => setNotice(null)}
           />
 
+          <ImportProgressModal
+            snapshot={importProgress}
+            fileName={importFileName}
+            onCancel={handleCancelImport}
+          />
+
           <CityDrawer
             open={drawerOpen}
             activeCityId={activeCity.id}
@@ -343,12 +491,16 @@ export default function App() {
             source={dataSource}
             endpointUsed={endpointUsed}
             loading={loading}
+            importing={Boolean(importProgress)}
             errorMessage={errorMessage}
+            cachedCities={cachedCities}
             onClose={() => setDrawerOpen(false)}
             onSelectCity={handleSelectCity}
+            onSelectCachedCity={handleSelectCachedCity}
+            onDeleteCachedCity={(id) => void handleDeleteCachedCity(id)}
             onLoadCustomCoords={handleLoadCustomCoords}
             onForceRefresh={handleForceRefresh}
-            onImportJsonFile={(file) => void handleImportJsonFile(file)}
+            onImportJsonFile={handleImportJsonFile}
           />
 
           <TouchControls
@@ -357,7 +509,7 @@ export default function App() {
             hideTelemetry={drawerOpen}
             touchInputRef={touchInputRef}
             onFocusCarInGodView={() => viewportRef.current?.focusCarInGodView()}
-            onImportJsonFile={(file) => void handleImportJsonFile(file)}
+            onImportJsonFile={handleImportJsonFile}
           />
         </>
       )}

@@ -199,7 +199,7 @@ export function TopHud({
       </div>
 
       {/* Loading Progress Banner (non-blocking) */}
-      {loading && (
+      {!drawerOpen && loading && (
         <div
           data-testid="hud-loading-status"
           className="self-center pointer-events-auto bg-[#f8fafc]/95 border border-slate-300 rounded-lg px-4 py-1.5 text-xs text-slate-700 shadow-sm max-w-2xl text-center leading-relaxed break-words"
@@ -209,7 +209,7 @@ export function TopHud({
       )}
 
       {/* Subtle Dismissible Notice (e.g. Offline sample fallback diagnostics or import confirmation) */}
-      {!loading && notice && (
+      {!drawerOpen && !loading && notice && (
         <div
           data-testid="hud-notice"
           className="self-center pointer-events-auto flex items-start gap-3 bg-[#fffbeb] border border-amber-300 text-amber-950 rounded-lg px-3.5 py-2 text-xs shadow-sm max-w-2xl leading-relaxed"

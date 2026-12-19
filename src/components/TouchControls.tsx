@@ -56,7 +56,7 @@ export function TouchControls({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".json,.geojson,application/json,application/geo+json"
+          accept=".geojsonl,.ndjson,.jsonl,.geojson,.json,application/json,application/geo+json,application/x-ndjson"
           onChange={handleFileChange}
           className="hidden"
           data-testid="quick-import-input"
@@ -89,7 +89,7 @@ export function TouchControls({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f8fafc]/95 border border-slate-300 hover:border-slate-500 hover:bg-white text-xs font-semibold text-slate-800 transition-colors shadow-sm cursor-pointer whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5 text-[#d9532f]" aria-hidden="true" />
-            <span>手動匯入 JSON / GeoJSON</span>
+            <span>手動匯入大檔 (.geojsonl / .geojson / .json)</span>
           </button>
         </div>
 

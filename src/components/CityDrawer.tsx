@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { Check, RefreshCw, Upload, X } from 'lucide-react';
+import { Check, Database, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import type { CachedCityMeta } from '../core/chunkTypes';
 import { CITY_PRESETS } from '../core/cities';
 import type { CityPreset, DataSourceKind, LatLon } from '../core/types';
 
@@ -10,9 +11,13 @@ interface CityDrawerProps {
   source: DataSourceKind | null;
   endpointUsed?: string;
   loading: boolean;
+  importing?: boolean;
   errorMessage: string | null;
+  cachedCities: CachedCityMeta[];
   onClose: () => void;
   onSelectCity: (preset: CityPreset) => void;
+  onSelectCachedCity: (meta: CachedCityMeta) => void;
+  onDeleteCachedCity: (cityId: string) => void;
   onLoadCustomCoords: (lat: number, lon: number, label: string) => void;
   onForceRefresh: () => void;
   onImportJsonFile: (file: File) => void;
@@ -21,9 +26,15 @@ interface CityDrawerProps {
 const SOURCE_LABELS: Record<DataSourceKind, string> = {
   live: 'Overpass API 即時抓取',
   cache: 'localStorage 本機快取',
-  imported: '手動匯入 Overpass / GeoJSON',
+  imported: 'IndexedDB 動態區塊串流',
   'offline-sample': '內建真實座標離線備份',
 };
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
 
 export function CityDrawer({
   open,
@@ -32,9 +43,13 @@ export function CityDrawer({
   source,
   endpointUsed,
   loading,
+  importing = false,
   errorMessage,
+  cachedCities,
   onClose,
   onSelectCity,
+  onSelectCachedCity,
+  onDeleteCachedCity,
   onLoadCustomCoords,
   onForceRefresh,
   onImportJsonFile,
@@ -107,6 +122,84 @@ export function CityDrawer({
             {errorMessage}
           </div>
         )}
+
+        {/* Section 0: Cached Full-City Chunk Databases (IndexedDB) */}
+        <section data-testid="cached-cities-section">
+          <div className="flex items-center gap-1.5 mb-2.5">
+            <Database className="w-3.5 h-3.5 text-[#d9532f]" aria-hidden="true" />
+            <h3 className="text-xs font-semibold text-slate-600">
+              已快取城市清單（IndexedDB）
+            </h3>
+          </div>
+
+          {cachedCities.length === 0 ? (
+            <div className="p-3 rounded-lg bg-slate-100 border border-dashed border-slate-300 text-[11px] text-slate-500 leading-relaxed">
+              尚未匯入大型城市檔案。可直接點擊左下角按鈕串流匯入整座城市的 .geojsonl / .geojson / .json（無 15MB 限制），重整網頁即可續開。
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {cachedCities.map((meta) => {
+                const isActive = activeCityId === meta.id;
+                return (
+                  <div
+                    key={meta.id}
+                    className={`flex items-stretch rounded-lg border overflow-hidden transition-colors ${
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-900 border-slate-200 hover:border-slate-400'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={importing}
+                      onClick={() => {
+                        setLatInput(meta.origin.lat.toFixed(4));
+                        setLonInput(meta.origin.lon.toFixed(4));
+                        setValidationError(null);
+                        onSelectCachedCity(meta);
+                      }}
+                      className="flex-1 text-left px-3 py-2 cursor-pointer disabled:opacity-60 min-w-0"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold truncate">{meta.name}</span>
+                        {isActive && <Check className="w-4 h-4 text-[#f4c542] shrink-0" aria-hidden="true" />}
+                      </div>
+                      <div
+                        className={`mt-0.5 text-[11px] font-telemetry ${
+                          isActive ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        道路 {meta.roadCount.toLocaleString()} · 建築 {meta.buildingCount.toLocaleString()} · {meta.chunkCount} 區
+                      </div>
+                      <div
+                        className={`mt-0.5 text-[10px] font-telemetry ${
+                          isActive ? 'text-slate-400' : 'text-slate-400'
+                        }`}
+                      >
+                        {formatFileSize(meta.fileSizeBytes)} · {meta.origin.lat.toFixed(4)}, {meta.origin.lon.toFixed(4)}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={importing}
+                      aria-label={`刪除快取城市 ${meta.name}`}
+                      onClick={() => onDeleteCachedCity(meta.id)}
+                      className={`px-2.5 flex items-center justify-center border-l transition-colors cursor-pointer ${
+                        isActive
+                          ? 'border-slate-700 text-slate-300 hover:bg-red-600 hover:text-white'
+                          : 'border-slate-200 text-slate-400 hover:bg-red-50 hover:text-red-600'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <hr className="border-slate-200" />
 
         {/* Section 1: 4 Built-in Mainland Cities */}
         <section>
@@ -231,18 +324,19 @@ export function CityDrawer({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".json,.geojson,application/json,application/geo+json"
+            accept=".geojsonl,.ndjson,.jsonl,.geojson,.json,application/json,application/geo+json,application/x-ndjson"
             onChange={handleFileChange}
             className="hidden"
           />
 
           <button
             type="button"
+            disabled={importing}
             onClick={() => fileInputRef.current?.click()}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-white border border-slate-300 hover:border-slate-500 text-slate-800 text-xs font-semibold transition-colors cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-white border border-slate-300 hover:border-slate-500 text-slate-800 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
           >
             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>手動匯入 Overpass JSON / GeoJSON</span>
+            <span>串流匯入大檔 (.geojsonl / .geojson / .json)</span>
           </button>
 
           <button
