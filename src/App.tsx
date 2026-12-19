@@ -132,7 +132,7 @@ export default function App() {
       } catch (err) {
         if (controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : '無法載入 OSM 路網資料';
-        setErrorMessage(`${msg}。您可稍後重試，或於側邊欄匯入 Overpass JSON 離線檔。`);
+        setErrorMessage(`${msg}。您可稍後重試，或於側邊欄匯入 Overpass JSON / GeoJSON 離線檔。`);
         setDrawerOpen(true);
       } finally {
         if (!controller.signal.aborted) {
@@ -193,11 +193,11 @@ export default function App() {
       try {
         const text = await file.text();
         const result = parseImportedOverpassJson(text, currentOrigin.lat, currentOrigin.lon);
-        const cleanName = file.name.replace(/\.json$/i, '') || '匯入路網';
+        const cleanName = file.name.replace(/\.(geo)?json$/i, '') || '匯入路網';
         setActiveCity({
           id: `imported-${Date.now()}`,
           name: cleanName,
-          subtitle: '離線匯入 Overpass JSON',
+          subtitle: '離線匯入 Overpass / GeoJSON',
           lat: result.cityData.origin.lat,
           lon: result.cityData.origin.lon,
         });
@@ -209,7 +209,7 @@ export default function App() {
         setDrawerOpen(false);
         viewportRef.current?.playUiClick();
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : '匯入 JSON 失敗');
+        setErrorMessage(err instanceof Error ? err.message : '匯入檔案失敗');
       }
     },
     [currentOrigin.lat, currentOrigin.lon],

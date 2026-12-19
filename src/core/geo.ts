@@ -3,6 +3,7 @@ import type {
   LatLon,
   NearestRoadInfo,
   OsmElement,
+  OsmGeomPoint,
   OsmOverpassResponse,
   ParsedBuilding,
   ParsedCityData,
@@ -162,29 +163,173 @@ function deduplicateConsecutivePoints(points: Point2D[], minDistSq = 0.04): Poin
   return out;
 }
 
+export function buildOsmNodeMap(elements: readonly OsmElement[]): Map<number, OsmGeomPoint> {
+  const nodeMap = new Map<number, OsmGeomPoint>();
+  for (const el of elements) {
+    if (
+      el.type === 'node' &&
+      typeof el.id === 'number' &&
+      Number.isFinite(el.lat) &&
+      Number.isFinite(el.lon)
+    ) {
+      nodeMap.set(el.id, { lat: el.lat!, lon: el.lon! });
+    }
+  }
+  return nodeMap;
+}
+
+export function resolveWayGeometry(
+  el: OsmElement,
+  nodeMap: Map<number, OsmGeomPoint>,
+): OsmGeomPoint[] | null {
+  if (el.type !== 'way') return null;
+
+  if (Array.isArray(el.geometry) && el.geometry.length >= 2) {
+    const valid = el.geometry.filter(
+      (pt) => pt && Number.isFinite(pt.lat) && Number.isFinite(pt.lon),
+    );
+    if (valid.length >= 2) return valid;
+  }
+
+  if (Array.isArray(el.nodes) && el.nodes.length >= 2) {
+    const pts: OsmGeomPoint[] = [];
+    for (const nodeId of el.nodes) {
+      const node = nodeMap.get(nodeId);
+      if (node) pts.push(node);
+    }
+    if (pts.length >= 2) return pts;
+  }
+
+  return null;
+}
+
+/**
+ * Computes the arithmetic mean center (average lat, average lon) of all valid coordinates
+ * across both `out geom` inline ways and separated `node` + `way` Overpass responses.
+ */
 export function inferOriginFromOverpass(response: OsmOverpassResponse): LatLon | null {
-  let minLat = Infinity;
-  let maxLat = -Infinity;
-  let minLon = Infinity;
-  let maxLon = -Infinity;
+  const elements = response.elements ?? [];
+  const nodeMap = buildOsmNodeMap(elements);
+
+  let sumLat = 0;
+  let sumLon = 0;
   let count = 0;
 
-  for (const el of response.elements) {
-    if (el.type !== 'way' || !el.geometry) continue;
-    for (const pt of el.geometry) {
-      if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
-      if (pt.lat < minLat) minLat = pt.lat;
-      if (pt.lat > maxLat) maxLat = pt.lat;
-      if (pt.lon < minLon) minLon = pt.lon;
-      if (pt.lon > maxLon) maxLon = pt.lon;
+  for (const el of elements) {
+    if (el.type !== 'way') continue;
+    const geom = resolveWayGeometry(el, nodeMap);
+    if (!geom) continue;
+    for (const pt of geom) {
+      sumLat += pt.lat;
+      sumLon += pt.lon;
+      count++;
+    }
+  }
+
+  if (count === 0) {
+    for (const pt of nodeMap.values()) {
+      sumLat += pt.lat;
+      sumLon += pt.lon;
       count++;
     }
   }
 
   if (count === 0) return null;
   return {
-    lat: (minLat + maxLat) * 0.5,
-    lon: (minLon + maxLon) * 0.5,
+    lat: sumLat / count,
+    lon: sumLon / count,
+  };
+}
+
+function propertiesToTags(props: unknown): Record<string, string> {
+  const tags: Record<string, string> = {};
+  if (!props || typeof props !== 'object') return tags;
+  for (const [k, v] of Object.entries(props as Record<string, unknown>)) {
+    if (typeof v === 'string') {
+      tags[k] = v;
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      tags[k] = String(v);
+    }
+  }
+  return tags;
+}
+
+function coordsRingToGeom(coords: unknown): OsmGeomPoint[] | null {
+  if (!Array.isArray(coords) || coords.length < 2) return null;
+  const pts: OsmGeomPoint[] = [];
+  for (const item of coords) {
+    if (!Array.isArray(item) || item.length < 2) continue;
+    const lon = Number(item[0]);
+    const lat = Number(item[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      pts.push({ lat, lon });
+    }
+  }
+  return pts.length >= 2 ? pts : null;
+}
+
+/**
+ * Converts a GeoJSON FeatureCollection into the internal OsmOverpassResponse representation
+ * so roads, buildings, and water bodies reuse the exact same projection and parsing pipeline.
+ */
+export function convertGeoJsonToOverpass(geojson: unknown): OsmOverpassResponse {
+  if (!geojson || typeof geojson !== 'object') {
+    throw new Error('無效的 GeoJSON 資料結構。');
+  }
+  const fc = geojson as { type?: string; features?: unknown[] };
+  if (fc.type !== 'FeatureCollection' || !Array.isArray(fc.features)) {
+    throw new Error('GeoJSON 必須為包含 features 陣列的 FeatureCollection。');
+  }
+
+  const elements: OsmElement[] = [];
+  let syntheticId = 1;
+
+  for (const rawFeature of fc.features) {
+    if (!rawFeature || typeof rawFeature !== 'object') continue;
+    const feature = rawFeature as {
+      id?: string | number;
+      properties?: unknown;
+      geometry?: { type?: string; coordinates?: unknown } | null;
+    };
+    const geom = feature.geometry;
+    if (!geom || !geom.type || !geom.coordinates) continue;
+
+    const tags = propertiesToTags(feature.properties);
+    const numericId =
+      typeof feature.id === 'number' && Number.isFinite(feature.id)
+        ? feature.id
+        : syntheticId++;
+
+    const pushWay = (pts: OsmGeomPoint[] | null, idxSuffix = 0) => {
+      if (!pts || pts.length < 2) return;
+      elements.push({
+        type: 'way',
+        id: numericId * 100 + idxSuffix,
+        tags,
+        geometry: pts,
+      });
+    };
+
+    if (geom.type === 'LineString') {
+      pushWay(coordsRingToGeom(geom.coordinates));
+    } else if (geom.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
+      geom.coordinates.forEach((line, idx) => pushWay(coordsRingToGeom(line), idx));
+    } else if (geom.type === 'Polygon' && Array.isArray(geom.coordinates)) {
+      // Use outer ring
+      pushWay(coordsRingToGeom(geom.coordinates[0]));
+    } else if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) {
+      geom.coordinates.forEach((poly, idx) => {
+        if (Array.isArray(poly) && poly.length > 0) {
+          pushWay(coordsRingToGeom(poly[0]), idx);
+        }
+      });
+    }
+  }
+
+  return {
+    version: 0.6,
+    generator: 'GeoJSON FeatureCollection Converter',
+    elements,
   };
 }
 
@@ -222,15 +367,20 @@ export function parseOverpassData(
   const roadSegments: RoadSegment[] = [];
   const namedRoadSet = new Set<string>();
 
-  for (const el of response.elements ?? []) {
-    if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
+  const elements = response.elements ?? [];
+  const nodeMap = buildOsmNodeMap(elements);
+
+  for (const el of elements) {
+    if (el.type !== 'way') continue;
     const tags = el.tags;
     if (!tags) continue;
+    const geometry = resolveWayGeometry(el, nodeMap);
+    if (!geometry || geometry.length < 2) continue;
 
     // 1. Buildings
     if (tags.building && tags.building !== 'no') {
       const projected = deduplicateConsecutivePoints(
-        el.geometry.map((pt) => projectLatLon(pt.lat, pt.lon, originLat, originLon)),
+        geometry.map((pt) => projectLatLon(pt.lat, pt.lon, originLat, originLon)),
       );
       // Remove duplicate closing vertex if present
       if (projected.length >= 4) {
@@ -260,7 +410,7 @@ export function parseOverpassData(
     // 2. Water bodies
     if (isWaterElement(tags)) {
       const projected = deduplicateConsecutivePoints(
-        el.geometry.map((pt) => projectLatLon(pt.lat, pt.lon, originLat, originLon)),
+        geometry.map((pt) => projectLatLon(pt.lat, pt.lon, originLat, originLon)),
         0.25,
       );
       if (projected.length >= 4) {
@@ -288,7 +438,7 @@ export function parseOverpassData(
       const tier = classifyRoadTier(tags.highway);
       const style = ROAD_TIER_STYLES[tier];
       const projected = deduplicateConsecutivePoints(
-        el.geometry.map((pt) => projectLatLon(pt.lat, pt.lon, originLat, originLon)),
+        geometry.map((pt) => projectLatLon(pt.lat, pt.lon, originLat, originLon)),
       );
 
       if (projected.length < 2) continue;

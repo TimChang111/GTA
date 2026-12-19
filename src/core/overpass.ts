@@ -1,12 +1,16 @@
 import { BBOX_HALF_SPAN, OVERPASS_ENDPOINTS } from './cities';
 import { getOfflineFallbackForCoords } from './fallbackData';
-import { inferOriginFromOverpass, parseOverpassData } from './geo';
+import {
+  convertGeoJsonToOverpass,
+  inferOriginFromOverpass,
+  parseOverpassData,
+} from './geo';
 import type { LoadCityResult, OsmOverpassResponse } from './types';
 
-const CACHE_PREFIX = 'cn_osm_city_v1:';
-const CACHE_INDEX_KEY = 'cn_osm_city_v1_index';
+const CACHE_PREFIX = 'cn_osm_city_v2:';
+const CACHE_INDEX_KEY = 'cn_osm_city_v2_index';
 const MAX_CACHED_ENTRIES = 6;
-const PER_ENDPOINT_TIMEOUT_MS = 8500;
+export const PER_ENDPOINT_TIMEOUT_MS = 25000;
 
 export function buildOverpassQuery(lat: number, lon: number, halfSpan = BBOX_HALF_SPAN): string {
   const south = (lat - halfSpan).toFixed(6);
@@ -18,12 +22,11 @@ export function buildOverpassQuery(lat: number, lon: number, halfSpan = BBOX_HAL
   return [
     '[out:json][timeout:25];',
     '(',
-    `  way["highway"](${bbox});`,
+    `  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|service)$"](${bbox});`,
     `  way["building"](${bbox});`,
     `  way["natural"="water"](${bbox});`,
-    `  way["waterway"="riverbank"](${bbox});`,
     ');',
-    'out geom;',
+    'out body geom;',
   ].join('\n');
 }
 
@@ -169,34 +172,52 @@ export async function fetchOverpassWithFallback(
   for (let i = 0; i < endpoints.length; i++) {
     const endpoint = endpoints[i];
     const hostLabel = endpoint.replace(/^https?:\/\//, '').split('/')[0];
-    options.onProgress?.(`正在從節點 ${i + 1}/${endpoints.length} (${hostLabel}) 抓取 OSM 路網...`);
+    const prevSummary = errors.length > 0 ? `（前一節點錯誤：${errors[errors.length - 1]}）` : '';
+    options.onProgress?.(
+      `正在從節點 ${i + 1}/${endpoints.length} (${hostLabel}) 抓取 OSM 路網...${prevSummary}`,
+    );
 
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
     options.signal?.addEventListener('abort', onExternalAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), PER_ENDPOINT_TIMEOUT_MS);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, PER_ENDPOINT_TIMEOUT_MS);
 
     try {
       const res = await fetchFn(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-          Accept: 'application/json',
         },
         body,
         signal: controller.signal,
       });
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        const statusText = res.statusText ? ` ${res.statusText}` : '';
+        throw new Error(`HTTP ${res.status}${statusText}`);
       }
 
-      const json = (await res.json()) as OsmOverpassResponse;
+      const rawText = await res.text();
+      let json: OsmOverpassResponse;
+      try {
+        json = JSON.parse(rawText) as OsmOverpassResponse;
+      } catch {
+        const errMatch = rawText.match(/Error<\/strong>:\s*([^<]+)/i);
+        const snippet = errMatch
+          ? errMatch[1].trim()
+          : rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+        throw new Error(`HTTP ${res.status} 回傳非 JSON（${snippet || '空白內容'}）`);
+      }
+
       if (!json || !Array.isArray(json.elements)) {
         throw new Error('無效的 Overpass JSON 格式');
       }
       if (json.elements.length === 0) {
-        throw new Error('該座標範圍內無 OSM 道路或建築資料');
+        throw new Error('HTTP 200 但範圍內無道路/建築資料');
       }
 
       return { data: json, endpoint };
@@ -204,8 +225,14 @@ export async function fetchOverpassWithFallback(
       if (options.signal?.aborted) {
         throw new Error('載入已取消');
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`${hostLabel}: ${msg}`);
+      const msg = timedOut
+        ? `逾時 (${PER_ENDPOINT_TIMEOUT_MS / 1000}s)`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+      const entry = `${hostLabel}: ${msg}`;
+      errors.push(entry);
+      options.onProgress?.(`節點 ${i + 1}/${endpoints.length} 失敗 — ${entry}`);
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', onExternalAbort);
@@ -243,12 +270,13 @@ export async function loadCityOverpassData(
     if (options.signal?.aborted) {
       throw err;
     }
+    const errDetail = err instanceof Error ? err.message : String(err);
     const fallback = getOfflineFallbackForCoords(lat, lon);
     if (fallback) {
       return {
         cityData: parseOverpassData(fallback.data, fallback.lat, fallback.lon),
         source: 'offline-sample',
-        notice: `Overpass 節點暫時忙碌，已載入${fallback.name}真實座標離線備份資料（可隨時點擊重新抓取或匯入 JSON）。`,
+        notice: `已退回${fallback.name}離線備份。原因：${errDetail}`,
       };
     }
     throw err;
@@ -260,33 +288,59 @@ export function parseImportedOverpassJson(
   fallbackLat: number,
   fallbackLon: number,
 ): LoadCityResult {
-  let parsed: OsmOverpassResponse;
+  let rawJson: unknown;
   try {
-    parsed = JSON.parse(rawText) as OsmOverpassResponse;
+    rawJson = JSON.parse(rawText);
   } catch {
-    throw new Error('檔案不是有效的 JSON 格式，請匯入 Overpass API 回傳的 .json 檔。');
+    throw new Error('檔案不是有效的 JSON 格式，請匯入 Overpass JSON 或 GeoJSON 檔。');
   }
 
-  if (!parsed || !Array.isArray(parsed.elements) || parsed.elements.length === 0) {
-    throw new Error('JSON 缺少 elements 陣列或內容為空，請確認查詢包含 out geom;。');
+  if (!rawJson || typeof rawJson !== 'object') {
+    throw new Error('JSON 根節點無效，請匯入 Overpass JSON 或 GeoJSON FeatureCollection。');
   }
 
-  const inferred = inferOriginFromOverpass(parsed);
+  const candidate = rawJson as {
+    type?: string;
+    features?: unknown[];
+    elements?: unknown[];
+  };
+
+  let overpassData: OsmOverpassResponse;
+  let formatLabel = 'Overpass JSON';
+
+  if (candidate.type === 'FeatureCollection' && Array.isArray(candidate.features)) {
+    if (candidate.features.length === 0) {
+      throw new Error('GeoJSON FeatureCollection 的 features 陣列為空。');
+    }
+    overpassData = convertGeoJsonToOverpass(candidate);
+    formatLabel = 'GeoJSON';
+  } else if (Array.isArray(candidate.elements)) {
+    if (candidate.elements.length === 0) {
+      throw new Error('Overpass JSON 的 elements 陣列為空。');
+    }
+    overpassData = candidate as OsmOverpassResponse;
+  } else {
+    throw new Error('無法識別檔案格式：需為 Overpass JSON（含 elements）或 GeoJSON（FeatureCollection）。');
+  }
+
+  const inferred = inferOriginFromOverpass(overpassData);
   if (!inferred) {
-    throw new Error('找不到帶有 geometry 經緯度陣列的道路或建築，請確認 Overpass 查詢結尾為 out geom;。');
+    throw new Error(
+      '找不到有效的座標幾何。若為 Overpass JSON，請確認查詢包含 out geom; 或同時包含 node 與 way 資料。',
+    );
   }
 
   const originLat = inferred.lat ?? fallbackLat;
   const originLon = inferred.lon ?? fallbackLon;
-  const cityData = parseOverpassData(parsed, originLat, originLon);
+  const cityData = parseOverpassData(overpassData, originLat, originLon);
 
   if (cityData.stats.roadCount === 0 && cityData.stats.buildingCount === 0) {
-    throw new Error('此 JSON 檔中沒有可渲染的 highway 或 building 要素。');
+    throw new Error('此檔案中沒有可渲染的 highway 或 building 要素。');
   }
 
   return {
     cityData,
     source: 'imported',
-    notice: `已匯入離線檔案（中心座標 ${originLat.toFixed(4)}, ${originLon.toFixed(4)}）`,
+    notice: `已匯入 ${formatLabel}（道路 ${cityData.stats.roadCount} 條 · 建築 ${cityData.stats.buildingCount} 棟 · 平均中心 ${originLat.toFixed(4)}, ${originLon.toFixed(4)}）`,
   };
 }

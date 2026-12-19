@@ -24,6 +24,9 @@ export interface OsmGeomPoint {
 export interface OsmElement {
   type: 'way' | 'node' | 'relation';
   id: number;
+  lat?: number;
+  lon?: number;
+  nodes?: number[];
   tags?: Record<string, string>;
   geometry?: OsmGeomPoint[];
 }

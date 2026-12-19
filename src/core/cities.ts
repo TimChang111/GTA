@@ -1,11 +1,12 @@
 import type { CityPreset, RoadTier, RoadTierStyle } from './types';
 
-export const BBOX_HALF_SPAN = 0.0055; // ~1.1km x 1.1km around center
+export const BBOX_HALF_SPAN = 0.0045; // ~900m x 900m around center
 
 export const OVERPASS_ENDPOINTS: readonly string[] = [
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
+  'https://z.overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ];
 
 export const CITY_PRESETS: readonly CityPreset[] = [

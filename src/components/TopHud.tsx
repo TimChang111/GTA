@@ -200,20 +200,26 @@ export function TopHud({
 
       {/* Loading Progress Banner (non-blocking) */}
       {loading && (
-        <div className="self-center pointer-events-auto bg-[#f8fafc]/95 border border-slate-300 rounded-lg px-4 py-1.5 text-xs text-slate-700 shadow-sm">
+        <div
+          data-testid="hud-loading-status"
+          className="self-center pointer-events-auto bg-[#f8fafc]/95 border border-slate-300 rounded-lg px-4 py-1.5 text-xs text-slate-700 shadow-sm max-w-2xl text-center leading-relaxed break-words"
+        >
           {loadingMessage || '正在從 Overpass API 載入真實路網與建築...'}
         </div>
       )}
 
-      {/* Subtle Dismissible Notice (e.g. Offline sample fallback or import confirmation) */}
+      {/* Subtle Dismissible Notice (e.g. Offline sample fallback diagnostics or import confirmation) */}
       {!loading && notice && (
-        <div className="self-center pointer-events-auto flex items-center gap-3 bg-[#fffbeb] border border-amber-300 text-amber-950 rounded-lg px-3.5 py-1.5 text-xs shadow-sm max-w-xl">
-          <span>{notice}</span>
+        <div
+          data-testid="hud-notice"
+          className="self-center pointer-events-auto flex items-start gap-3 bg-[#fffbeb] border border-amber-300 text-amber-950 rounded-lg px-3.5 py-2 text-xs shadow-sm max-w-2xl leading-relaxed"
+        >
+          <span className="break-words">{notice}</span>
           <button
             type="button"
             onClick={onDismissNotice}
             aria-label="關閉提示"
-            className="font-semibold text-amber-800 hover:text-amber-950 whitespace-nowrap cursor-pointer"
+            className="font-semibold text-amber-800 hover:text-amber-950 whitespace-nowrap shrink-0 cursor-pointer"
           >
             知道了
           </button>

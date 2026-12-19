@@ -43,8 +43,9 @@ function normalizeForMerge(
 }
 
 /**
- * Builds a flat ribbon strip + rounded vertex join discs for one road polyline.
- * All vertices lie in the horizontal XZ plane at y = road.y with upward +Y normals.
+ * Builds one road from independent rectangular Segment Quads (zero miter twist/pinch)
+ * plus flat CircleGeometry disc joints (diameter = road.width) at every connected node
+ * on the exact same y elevation so sharp corners and intersections stay perfectly smooth.
  */
 function buildRoadRibbonGeometry(road: ParsedRoad): THREE.BufferGeometry | null {
   const pts = road.points;
@@ -52,9 +53,10 @@ function buildRoadRibbonGeometry(road: ParsedRoad): THREE.BufferGeometry | null 
 
   const halfW = road.width * 0.5;
   const y = road.y;
-  const positions: number[] = [];
+  const parts: THREE.BufferGeometry[] = [];
+  const quadPositions: number[] = [];
 
-  const pushTri = (
+  const pushQuadTri = (
     ax: number,
     az: number,
     bx: number,
@@ -65,9 +67,9 @@ function buildRoadRibbonGeometry(road: ParsedRoad): THREE.BufferGeometry | null 
     // Verify signed area in XZ so (v1 - v0) x (v2 - v0) always has +Y > 0 (front-facing from above)
     const crossY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
     if (crossY >= 0) {
-      positions.push(ax, y, az, bx, y, bz, cx, y, cz);
+      quadPositions.push(ax, y, az, bx, y, bz, cx, y, cz);
     } else {
-      positions.push(ax, y, az, cx, y, cz, bx, y, bz);
+      quadPositions.push(ax, y, az, cx, y, cz, bx, y, bz);
     }
   };
 
@@ -77,9 +79,9 @@ function buildRoadRibbonGeometry(road: ParsedRoad): THREE.BufferGeometry | null 
     const dx = b.x - a.x;
     const dz = b.z - a.z;
     const len = Math.hypot(dx, dz);
-    if (len < 0.1) continue;
+    if (len < 0.05) continue;
 
-    // Right-hand perpendicular in XZ
+    // Segment-local right-hand perpendicular in XZ
     const nx = (-dz / len) * halfW;
     const nz = (dx / len) * halfW;
 
@@ -93,36 +95,37 @@ function buildRoadRibbonGeometry(road: ParsedRoad): THREE.BufferGeometry | null 
     const brx = b.x + nx;
     const brz = b.z + nz;
 
-    pushTri(alx, alz, arx, arz, brx, brz);
-    pushTri(alx, alz, brx, brz, blx, blz);
+    pushQuadTri(alx, alz, arx, arz, brx, brz);
+    pushQuadTri(alx, alz, brx, brz, blx, blz);
   }
 
-  // Add clean 8-sided disc caps at each polyline node to close miter gaps at bends & T-junctions
-  const capSegs = 8;
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i];
-    for (let s = 0; s < capSegs; s++) {
-      const a0 = (s / capSegs) * Math.PI * 2;
-      const a1 = ((s + 1) / capSegs) * Math.PI * 2;
-      const x0 = p.x + Math.cos(a0) * halfW;
-      const z0 = p.z + Math.sin(a0) * halfW;
-      const x1 = p.x + Math.cos(a1) * halfW;
-      const z1 = p.z + Math.sin(a1) * halfW;
-      pushTri(p.x, p.z, x1, z1, x0, z0);
-    }
-  }
+  if (quadPositions.length === 0) return null;
 
-  if (positions.length === 0) return null;
-
-  const geo = new THREE.BufferGeometry();
-  const posArr = new Float32Array(positions);
-  const normArr = new Float32Array(positions.length);
+  const quadGeo = new THREE.BufferGeometry();
+  const posArr = new Float32Array(quadPositions);
+  const normArr = new Float32Array(quadPositions.length);
   for (let i = 1; i < normArr.length; i += 3) {
     normArr[i] = 1;
   }
-  geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
-  return geo;
+  quadGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  quadGeo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  parts.push(quadGeo);
+
+  // Add CircleGeometry disc joint (diameter = road.width) at every connected vertex at the exact same y
+  const jointSegments = 14;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const disc = new THREE.CircleGeometry(halfW, jointSegments);
+    disc.rotateX(-Math.PI / 2);
+    disc.translate(p.x, y, p.z);
+    const normalizedDisc = normalizeForMerge(disc);
+    if (normalizedDisc !== disc) disc.dispose();
+    parts.push(normalizedDisc);
+  }
+
+  const merged = BufferGeometryUtils.mergeGeometries(parts, false);
+  parts.forEach((g) => g.dispose());
+  return merged ?? null;
 }
 
 /**
